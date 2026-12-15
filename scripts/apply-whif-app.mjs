@@ -601,10 +601,10 @@ writeFile('lib/whif/store.ts', [
     "                    'โหมดฉาก: ' + state.tune.summary + ' (MaxTokens ' + state.tune.maxTokens + ')'",
     '',
     '                return [',
-    "                    '[' + guestText + ' | ' + tuneLine + ']'",
-    "                    '[สถานะ ' + characterName + ': ' + statusLine + ' | ' + traitText + ']'",
-    "                    '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ/การยินยอม ตอบเป็นบทพูด/ท่าทีตัวละครภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือ thinking]'",
-    "                    '[ทุกเทิร์นให้ปิดท้ายด้วยแท็ก <<ชื่อค่า+1..5|ชื่อค่า-1..5>> ตามผลของเทิร์นนี้ หรือ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]'",
+    "                    '[' + guestText + ' | ' + tuneLine + ']',",
+    "                    '[สถานะ ' + characterName + ': ' + statusLine + ' | ' + traitText + ']',",
+    "                    '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ/การยินยอม ตอบเป็นบทพูด/ท่าทีตัวละครภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือ thinking]',",
+    "                    '[ทุกเทิร์นให้ปิดท้ายด้วยแท็ก <<ชื่อค่า+1..5|ชื่อค่า-1..5>> ตามผลของเทิร์นนี้ หรือ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]',",
     "                ].join('\\n')",
     '            },',
     '        }),',
@@ -951,7 +951,7 @@ writeFile('lib/whif/WhifSceneHeader.tsx', [
     '',
 ])
 
-// 5) Trait Randomizer Card for Character Editor (Still active & integrated)
+// 5) Trait Randomizer Card for Character Editor
 writeFile('lib/whif/WhifTraitCard.tsx', [
     "import { useState } from 'react'",
     "import { Pressable, Text, View } from 'react-native'",
@@ -1203,4 +1203,4 @@ for (const modelFile of findSourceFiles(
     ])
 }
 
-console.log('[DONE] Whif AI app patch with Trait Randomizer & Auto-Tune completed.')
+console.log('[DONE] Whif AI app patch completed cleanly.')
