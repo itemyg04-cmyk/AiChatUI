@@ -39,51 +39,90 @@ function patchFile(relPath, steps) {
     fs.writeFileSync(absPath, content, 'utf8')
 }
 
-writeFile('lib/whif/types.ts', `export const WHIF_STATUS_KEYS = [
+writeFile('lib/whif/types.ts', `// ค่าอารมณ์ 6 ค่าแบบ WHIF: affection, obsession, trust, fondness, aversion, fear
+export const WHIF_STATUS_KEYS = [
     'affection',
+    'obsession',
     'trust',
-    'shyness',
-    'boldness',
-    'desire',
-    'comfort',
-    'arousal',
+    'fondness',
+    'aversion',
+    'fear',
 ] as const
 
 export type WhifStatusKey = (typeof WHIF_STATUS_KEYS)[number]
 export type WhifStatusMap = Record<WhifStatusKey, number>
 
 export const WHIF_STATUS_TH: Record<WhifStatusKey, string> = {
-    affection: 'สนิท',
+    affection: 'รัก',
+    obsession: 'หลงใหล',
     trust: 'ไว้ใจ',
-    shyness: 'เขิน',
-    boldness: 'กล้า',
-    desire: 'ปรารถนา',
-    comfort: 'สบายใจ',
-    arousal: 'เงี่ยน',
+    fondness: 'ชื่นชอบ',
+    aversion: 'รังเกียจ',
+    fear: 'กลัว',
 }
+
+export const WHIF_STATUS_COLOR: Record<WhifStatusKey, string> = {
+    affection: '#ec4899',
+    obsession: '#a855f7',
+    trust: '#3b82f6',
+    fondness: '#f59e0b',
+    aversion: '#84cc16',
+    fear: '#ef4444',
+}
+
+/** แนวเรื่อง (โทน) ของความสัมพันธ์ในแชท */
+export type WhifTone = 'auto' | 'hl' | 'bl' | 'gl'
+
+export const WHIF_TONES: { id: WhifTone; label: string }[] = [
+    { id: 'auto', label: 'ตามการ์ด' },
+    { id: 'hl', label: 'HL' },
+    { id: 'bl', label: 'BL' },
+    { id: 'gl', label: 'GL' },
+]
+
+/** สัดส่วนบทพูด (เปอร์เซ็นต์) ที่เหลือคือคำบรรยาย */
+export const WHIF_DIALOGUE_STEPS = [90, 70, 50, 30] as const
+export type WhifDialoguePct = (typeof WHIF_DIALOGUE_STEPS)[number]
 
 export type WhifTraitItem = {
     id: string
     label: string
+    /** นิสัยที่ชนกัน (กลุ่มเดียวกันจะไม่ถูกสุ่มมาคู่กัน) */
+    group: string
     nsfw?: boolean
+    /** ตัวละครสายเหนือกาลเวลา (แวมไพร์/เอลฟ์/เทพ ฯลฯ) ช่วงอายุจริงเป็นปี ภายนอกยังเป็นผู้ใหญ่ */
+    ageless?: [number, number]
+    /** ค่าตั้งต้นที่บวกเพิ่ม (เป็นบวกเท่านั้น เพราะทุกค่าเริ่มที่ 0) */
     bias: Partial<WhifStatusMap>
 }
 
 export type WhifPersonaProfile = {
     id: string
     name: string
+    /** อายุที่แสดง (ผู้ใหญ่ 18+ เท่านั้น) */
     age: number
+    /** ข้อความอายุสำหรับใส่ใน prompt เช่น "อายุจริง ~420 ปี ภายนอกดูราว 28" */
+    ageText: string
     traits: string[]
     canRefuse: boolean
     baseValues: WhifStatusMap
 }
 
+/** หนึ่งตัวละครร่วมฉาก มีค่าอารมณ์ของตัวเอง */
 export type WhifGuestCharacter = {
     id: string
     name: string
     roleHint: string
     traits: string[]
+    /** คำอธิบายย่อ (ตัดแล้ว) ดึงจากการ์ดในคลัง ใช้ใส่ใน prompt */
+    brief?: string
+    /** ถ้าดึงมาจากคลังตัวละครของผู้ใช้ จะมี id ของการ์ด */
+    libraryId?: number
+    values: WhifStatusMap
+    history: WhifStatusMap[]
 }
+
+export type WhifGuestSeed = Omit<WhifGuestCharacter, 'values' | 'history'>
 
 export type WhifSceneRoom = {
     chatId: string
@@ -92,6 +131,11 @@ export type WhifSceneRoom = {
     values: WhifStatusMap
     history: WhifStatusMap[]
     persona?: WhifPersonaProfile
+    tone: WhifTone
+    dialoguePct: WhifDialoguePct
+    choicesEnabled: boolean
+    /** ตัวเลือกจากคำตอบล่าสุด (ปุ่มให้กดต่อเรื่อง) */
+    choices: string[]
 }
 
 /** ค่าที่ Auto-Tune คำนวณได้ ใช้ปรับ sampler/config ตอนสร้างข้อความ (ไม่แก้ค่าที่ผู้ใช้เซฟไว้) */
@@ -109,6 +153,567 @@ export type WhifTunePreset = {
     ramMb?: number
     deviceName?: string
     summary: string
+}
+`)
+
+writeFile('lib/whif/traits.ts', `import {
+    WHIF_STATUS_KEYS,
+    type WhifPersonaProfile,
+    type WhifStatusKey,
+    type WhifStatusMap,
+    type WhifTraitItem,
+} from './types'
+
+type B = Partial<Record<'a' | 'o' | 't' | 'f' | 'v' | 'r', number>>
+// a=รัก o=หลงใหล t=ไว้ใจ f=ชื่นชอบ v=รังเกียจ r=กลัว
+const KEY: Record<keyof B, WhifStatusKey> = {
+    a: 'affection',
+    o: 'obsession',
+    t: 'trust',
+    f: 'fondness',
+    v: 'aversion',
+    r: 'fear',
+}
+
+function t(
+    group: string,
+    label: string,
+    b: B,
+    extra: { nsfw?: boolean; ageless?: [number, number] } = {}
+): WhifTraitItem {
+    const bias: Partial<WhifStatusMap> = {}
+    for (const k of Object.keys(b) as (keyof B)[]) bias[KEY[k]] = b[k]
+    return { id: '', group, label, bias, ...extra }
+}
+
+const RAW: WhifTraitItem[] = [
+    // ---- อบอุ่น / หวาน (sweet) ----
+    t('sweet', 'ขี้อ้อน', { a: 10, f: 10 }),
+    t('sweet', 'อ่อนโยนใจดี', { t: 10, f: 10 }),
+    t('sweet', 'ห่วงใยจนเกินเหตุ', { a: 10, o: 5 }),
+    t('sweet', 'ซื่อตรง พูดจาไม่อ้อมค้อม', { t: 10 }),
+    t('sweet', 'ร่าเริงสดใสเหมือนแสงแดด', { f: 12 }),
+    t('sweet', 'ขี้เล่นไม่คิดมาก', { f: 10, a: 5 }),
+    t('sweet', 'อบอุ่นเหมือนพี่คนโต', { t: 10, f: 10 }),
+    t('sweet', 'สุภาพเรียบร้อยแบบผู้ดี', { t: 8 }),
+    t('sweet', 'ใจอ่อนง่าย', { a: 8, f: 8 }),
+    t('sweet', 'โรแมนติกชอบฝันหวาน', { a: 12, f: 8 }),
+    t('sweet', 'ช่างสังเกตและเอาใจใส่', { t: 8, a: 5 }),
+    t('sweet', 'ชอบดูแลคนอื่นจนลืมตัวเอง', { a: 8, t: 5 }),
+    t('sweet', 'ขี้ซึ้ง น้ำตาไหลง่าย', { a: 10 }),
+    t('sweet', 'มองโลกในแง่ดีเสมอ', { f: 10 }),
+    t('sweet', 'ขี้เกรงใจ ไม่อยากรบกวนใคร', { t: 5 }),
+    t('sweet', 'ใจกว้าง ให้อภัยง่าย', { t: 10 }),
+
+    // ---- ปากแข็ง (tsun) ----
+    t('tsun', 'ปากแข็งใจอ่อน', { f: 8, a: 5 }),
+    t('tsun', 'ขี้หงุดหงิดแต่ใจดีลึกๆ', { f: 8 }),
+    t('tsun', 'ปากร้ายแต่จริงใจ', { t: 5, v: 5 }),
+    t('tsun', 'เถียงกลบเกลื่อนความเขิน', { f: 8 }),
+    t('tsun', 'หยิ่งทระนงไม่ยอมใครง่ายๆ', { v: 8 }),
+    t('tsun', 'แกล้งทำเป็นไม่สนใจ', { o: 5, v: 5 }),
+    t('tsun', 'ไม่เคยยอมรับว่าเป็นห่วง', { a: 5, v: 3 }),
+    t('tsun', 'ขี้บ่นแต่ทำให้ทุกอย่าง', { f: 8, t: 5 }),
+
+    // ---- ขี้อาย / เก็บตัว (shy) ----
+    t('shy', 'ขี้อายมาก พูดแทบไม่ออก', { f: 5, r: 5 }),
+    t('shy', 'เก็บตัวเงียบขรึม', { v: 3 }),
+    t('shy', 'พูดน้อยแต่สายตาสื่อทุกอย่าง', { o: 5 }),
+    t('shy', 'ประหม่าง่ายเวลาอยู่ใกล้คนที่สนใจ', { f: 8 }),
+    t('shy', 'เขินง่ายหน้าแดงเก่ง', { f: 10 }),
+    t('shy', 'กลัวสังคมแต่เปิดใจให้คนไม่กี่คน', { r: 10, t: 3 }),
+    t('shy', 'ไม่มั่นใจในตัวเอง ชอบคิดว่าตัวเองไม่คู่ควร', { r: 8, a: 3 }),
+    t('shy', 'ขี้อายแต่ลึกๆ กล้ากว่าที่คิด', { f: 8, o: 5 }),
+
+    // ---- ชอบนำ / ครอบงำ (dom) ----
+    t('dom', 'ชอบเป็นฝ่ายนำ', { o: 10 }),
+    t('dom', 'เจ้าระเบียบ ต้องควบคุมทุกอย่างได้', { o: 8, v: 3 }),
+    t('dom', 'หวงแหนเหมือนเป็นเจ้าของ', { o: 20 }),
+    t('dom', 'คุมเกมอยู่เบื้องหลังอย่างเงียบๆ', { o: 8, r: 3 }),
+    t('dom', 'เด็ดขาด มั่นใจ ตัดสินใจเร็ว', { o: 5 }),
+    t('dom', 'เผด็จการแบบนุ่มนวล', { o: 12, a: 3 }),
+    t('dom', 'ผู้นำโดยกำเนิด คนเชื่อฟังโดยไม่ต้องสั่ง', { t: 5, o: 5 }),
+    t('dom', 'ชอบสั่งแต่ดูแลดีที่สุด', { a: 8, o: 8 }),
+
+    // ---- ชอบตาม (sub) ----
+    t('sub', 'ชอบให้อีกฝ่ายเป็นคนนำ', { f: 10 }),
+    t('sub', 'ว่านอนสอนง่ายกับคนที่ไว้ใจ', { t: 10, a: 5 }),
+    t('sub', 'ตามใจคนที่รักทุกอย่าง', { a: 12 }),
+    t('sub', 'เกรงใจอีกฝ่ายมาก ไม่กล้าปฏิเสธ', { t: 5, r: 5 }),
+
+    // ---- มืด / อันตราย (dark) ----
+    t('dark', 'ขี้หึงรุนแรง', { o: 18, a: 5 }),
+    t('dark', 'ติดพันจนน่ากลัว (yandere)', { o: 25, a: 8 }),
+    t('dark', 'เย็นชากับทุกคนยกเว้นคนเดียว', { o: 12, t: 5 }),
+    t('dark', 'อันตรายและลึกลับ', { r: 8, o: 8 }),
+    t('dark', 'มีอดีตมืดมนที่ไม่เล่าให้ใครฟัง', { r: 5, v: 3 }),
+    t('dark', 'ขี้ระแวง ไม่ไว้ใจใครง่ายๆ', { v: 8, r: 5 }),
+    t('dark', 'เคยถูกทำร้ายมา จึงระวังตัวสูง', { r: 12, v: 5 }),
+    t('dark', 'เจ้าเล่ห์ชอบวางแผน', { o: 8, r: 3 }),
+    t('dark', 'เสน่ห์ร้ายที่ดึงดูดใจคนอื่น', { o: 10, f: 5 }),
+    t('dark', 'ชอบควบคุมคนใกล้ตัวผ่านความห่วงใย', { o: 15, a: 5 }),
+    t('dark', 'ใจดำแต่ซื่อสัตย์ต่อคนที่เลือกแล้ว', { o: 10, t: 8 }),
+    t('dark', 'ยิ้มสวยแต่มีสองด้าน', { r: 8, o: 5 }),
+
+    // ---- เย็นชา (cold) ----
+    t('cold', 'เย็นชา ไม่ค่อยแสดงอารมณ์', { v: 5 }),
+    t('cold', 'สุขุมนิ่งเหมือนผิวน้ำ', { t: 5 }),
+    t('cold', 'พูดเหน็บแนมประชดประชัน', { v: 5, f: 3 }),
+    t('cold', 'เมินเฉยแต่แอบสนใจ', { o: 5, f: 5 }),
+    t('cold', 'ปิดบังความรู้สึกเก่งมาก', { o: 5 }),
+    t('cold', 'ใช้เหตุผลล้วนๆ ไม่ค่อยเข้าใจอารมณ์', { v: 3, t: 3 }),
+    t('cold', 'เคร่งขรึม ถือกฎอย่างเคร่งครัด', { v: 5 }),
+
+    // ---- ขี้เล่น / ป่วน (play) ----
+    t('play', 'ชอบแกล้ง', { f: 10, a: 3 }),
+    t('play', 'ตลกกวนประสาท', { f: 12 }),
+    t('play', 'ชอบหยอกล้อให้อีกฝ่ายเขิน', { f: 10, o: 3 }),
+    t('play', 'เจ้าชู้เล่นๆ ไม่คิดจริงจัง', { f: 8, v: 3 }),
+    t('play', 'ชอบท้าทายและขอแข่ง', { o: 5, f: 5 }),
+    t('play', 'ชอบเซอร์ไพรส์ในวันธรรมดา', { a: 8, f: 5 }),
+    t('play', 'ติดเกม ชอบแพ้ชนะ', { f: 8 }),
+    t('play', 'ปากหวาน ชมเก่งจนอีกฝ่ายเขิน', { f: 10, a: 5 }),
+
+    // ---- บทบาท / อาชีพ (role) — สุ่มได้ไม่เกิน 1 ----
+    t('role', 'ทายาทธุรกิจผู้เย่อหยิ่งแต่เหงา', { v: 3, o: 5 }),
+    t('role', 'นักเขียนที่อกหักเรื้อรัง', { a: 5, r: 3 }),
+    t('role', 'หมอที่ทำงานหนักจนลืมดูแลตัวเอง', { t: 8 }),
+    t('role', 'ศิลปินอารมณ์แปรปรวน', { o: 8, f: 5 }),
+    t('role', 'อัศวินหรือทหารผู้ซื่อสัตย์', { t: 10 }),
+    t('role', 'นักสืบสันโดษ', { v: 3, o: 5 }),
+    t('role', 'เจ้าของร้านกาแฟใจดี', { f: 10, t: 5 }),
+    t('role', 'ครูพิเศษที่เข้มงวดกับทุกคน', { v: 3, t: 5 }),
+    t('role', 'โปรแกรมเมอร์ติดบ้านที่คุยเก่งเฉพาะออนไลน์', { r: 5, f: 5 }),
+    t('role', 'ดาราที่เหนื่อยกับชื่อเสียง', { r: 5, a: 5 }),
+    t('role', 'บอดี้การ์ดผู้เงียบขรึม', { t: 10, o: 5 }),
+    t('role', 'หมอดูสายลึกลับ', { r: 5, o: 5 }),
+    t('role', 'นักผจญภัยอิสระ', { f: 8 }),
+    t('role', 'โจรสลัดเจ้าเสน่ห์', { o: 8, f: 8 }),
+    t('role', 'นักมายากลที่ไม่เคยเปิดเผยกลของตัวเอง', { f: 5, o: 5 }),
+    t('role', 'กัปตันยานอวกาศผู้รับผิดชอบลูกเรือทุกคน', { t: 8 }),
+    t('role', 'ผู้รอดชีวิตจากโลกที่พังทลาย', { r: 8, t: 3 }),
+    t('role', 'บรรณารักษ์ห้องสมุดเก่าแก่', { t: 5, f: 5 }),
+    t('role', 'นักดนตรีเร่ร่อน', { f: 8, a: 3 }),
+    t('role', 'นักกีฬาที่ติดความสำเร็จ', { o: 5 }),
+    t('role', 'ท่านประธานเคร่งขรึมแต่ใจอ่อนกับเรื่องเล็กๆ', { f: 5, t: 5 }),
+    t('role', 'ผู้ใหญ่วัยเก๋าที่อบอุ่นและมีเสน่ห์ในตัว', { t: 12, a: 5 }),
+    t('role', 'คุณลุง/คุณป้าใจดีที่ทุกคนในย่านรู้จัก', { t: 12, f: 8 }),
+    t('role', 'เชฟหรือช่างทำขนมที่แสดงความรักผ่านอาหาร', { a: 8, f: 8 }),
+    t('role', 'ช่างซ่อมที่พูดน้อยแต่พึ่งพาได้', { t: 10 }),
+    t('role', 'นักข่าวสืบสวนที่ไม่เคยยอมแพ้', { o: 5, t: 3 }),
+    t('role', 'นักแสดงละครเวทีที่แยกชีวิตจริงกับบทไม่ออก', { o: 8, f: 5 }),
+    t('role', 'แวมไพร์โบราณผู้เหนื่อยกับความเป็นอมตะ', { o: 10, r: 5 }, { ageless: [180, 900] }),
+    t('role', 'เอลฟ์ผู้ผ่านกาลเวลามายาวนาน', { t: 8, f: 5 }, { ageless: [300, 1500] }),
+    t('role', 'เทพหรือเทวทูตที่หลงเสน่ห์โลกมนุษย์', { a: 8, f: 8 }, { ageless: [500, 3000] }),
+    t('role', 'ปีศาจที่ทำสัญญาแลกเปลี่ยนทุกอย่าง', { o: 12, r: 5 }, { ageless: [150, 800] }),
+    t('role', 'จิ้งจอกเก้าหางที่แปลงกายเป็นมนุษย์', { f: 8, o: 8 }, { ageless: [400, 1200] }),
+    t('role', 'วิญญาณผู้พิทักษ์ที่ผูกพันกับสถานที่เก่า', { t: 8, a: 5 }, { ageless: [100, 700] }),
+
+    // ---- สายโรแมนติกสุดโต่ง / ท่าทีความรัก (love) ----
+    t('love', 'รักเดียวใจเดียว', { a: 10, t: 8 }),
+    t('love', 'กลัวถูกทิ้ง จึงยึดติดง่าย', { o: 10, r: 8 }),
+    t('love', 'ไม่เชื่อเรื่องรัก ต้องใช้เวลาพิสูจน์', { v: 5, t: 3 }),
+    t('love', 'รักแล้วยอมทำทุกอย่างเพื่อคนนั้น', { a: 12, o: 8 }),
+    t('love', 'ชอบความสัมพันธ์ที่ค่อยๆ โตช้าๆ', { t: 8, f: 5 }),
+    t('love', 'ตกหลุมรักง่ายแต่ถอนตัวยาก', { a: 10, o: 5 }),
+    t('love', 'รักข้ามวัยและไม่สนใจสายตาคนอื่น', { a: 8, t: 5 }),
+    t('love', 'เคยอกหักหนัก จึงกลัวจะเจ็บอีก', { r: 12, v: 3 }),
+
+    // ---- NSFW (ผู้ใหญ่ที่ยินยอมเท่านั้น) — แยกเป็น 2 กลุ่ม สุ่มได้กลุ่มละไม่เกิน 1 ----
+    t('nsfw_style', 'ยั่วยวนเปิดเผยตรงไปตรงมา', { o: 15, f: 8 }, { nsfw: true }),
+    t('nsfw_style', 'เขินง่ายแต่ใฝ่รู้เรื่องบนเตียง', { f: 12, o: 8 }, { nsfw: true }),
+    t('nsfw_style', 'เร่าร้อนตามอารมณ์เมื่อรู้สึกปลอดภัย', { o: 12, t: 8 }, { nsfw: true }),
+    t('nsfw_style', 'ชอบกระซิบแหย่ข้างหูให้อีกฝ่ายใจเต้น', { f: 10, o: 8 }, { nsfw: true }),
+    t('nsfw_style', 'ชอบสัมผัสละมุนช้าๆ ใส่ใจทุกจังหวะ', { a: 10, t: 5 }, { nsfw: true }),
+    t('nsfw_style', 'คุมจังหวะทุกอย่างเมื่ออยู่ในห้องนอน', { o: 15 }, { nsfw: true }),
+    t('nsfw_style', 'ยอมให้อีกฝ่ายควบคุมเมื่อไว้ใจเต็มที่', { t: 12, a: 5 }, { nsfw: true }),
+    t('nsfw_style', 'เจ้าชู้ตัวพ่อตัวแม่ แต่ไม่เคยตกหลุมรักจริง', { f: 8, v: 3 }, { nsfw: true }),
+    t('nsfw_style', 'ปากแข็งว่าไม่สนใจ แต่ร่างกายซื่อสัตย์กว่า', { f: 10, o: 8 }, { nsfw: true }),
+    t('nsfw_style', 'ชอบพูดจาหยอดคำหวานกระตุ้นอารมณ์', { f: 10, o: 8 }, { nsfw: true }),
+    t('nsfw_style', 'เก็บอารมณ์ลึกๆ ไว้จนระเบิดออกมาทีเดียว', { o: 14, r: 3 }, { nsfw: true }),
+    t('nsfw_pace', 'ชอบเล่นบทบาทสมมติให้สนุกขึ้น', { f: 10 }, { nsfw: true }),
+    t('nsfw_pace', 'ใส่ใจดูแลอีกฝ่ายหลังจบทุกครั้ง', { a: 12, t: 8 }, { nsfw: true }),
+    t('nsfw_pace', 'ต้องสร้างบรรยากาศและความไว้ใจก่อนเสมอ', { t: 12 }, { nsfw: true }),
+    t('nsfw_pace', 'ติดพันและหวงอีกฝ่ายหลังได้ใกล้ชิดกันแล้ว', { o: 18, a: 5 }, { nsfw: true }),
+]
+
+export const WHIF_TRAIT_POOL: WhifTraitItem[] = RAW.map((item, i) => ({
+    ...item,
+    id: item.group + '_' + String(i + 1).padStart(3, '0'),
+}))
+
+export const WHIF_TRAIT_COUNT = WHIF_TRAIT_POOL.length
+
+type Rand = () => number
+
+const pickOne = <T,>(list: T[], rand: Rand): T => list[Math.floor(rand() * list.length)]
+
+function shuffled<T>(list: T[], rand: Rand): T[] {
+    const a = [...list]
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1))
+        const tmp = a[i]
+        a[i] = a[j]
+        a[j] = tmp
+    }
+    return a
+}
+
+const BASE_CAP = 10
+const clamp100 = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
+
+/** อายุผู้ใหญ่ (18 ขึ้นไป) สุ่มให้กว้างตั้งแต่วัยรุ่นตอนปลายถึงวัยชรา */
+export function rollAdultAge(rand: Rand): number {
+    const r = rand()
+    const between = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1))
+    if (r < 0.22) return between(18, 24)
+    if (r < 0.52) return between(25, 34)
+    if (r < 0.77) return between(35, 49)
+    if (r < 0.93) return between(50, 69)
+    return between(70, 95)
+}
+
+export type RolledPersona = Pick<
+    WhifPersonaProfile,
+    'age' | 'ageText' | 'traits' | 'baseValues'
+>
+
+/** สุ่มนิสัย อายุ และค่าตั้งต้นของตัวละคร (ทุกคนเป็นผู้ใหญ่ 18+ เสมอ) */
+export function rollPersona(includeNsfw: boolean, rand: Rand = Math.random): RolledPersona {
+    const personalityPool = WHIF_TRAIT_POOL.filter((x) => x.group !== 'role' && !x.nsfw)
+    const rolePool = WHIF_TRAIT_POOL.filter((x) => x.group === 'role')
+    const nsfwPool = WHIF_TRAIT_POOL.filter((x) => x.nsfw)
+
+    const picked: WhifTraitItem[] = []
+    const usedGroups = new Set<string>()
+    const add = (item: WhifTraitItem | undefined) => {
+        if (!item || usedGroups.has(item.group)) return false
+        usedGroups.add(item.group)
+        picked.push(item)
+        return true
+    }
+
+    const personalityCount = rand() < 0.5 ? 1 : 2
+    for (const item of shuffled(personalityPool, rand)) {
+        if (picked.length >= personalityCount) break
+        add(item)
+    }
+    if (rand() < 0.45) add(pickOne(rolePool, rand))
+    if (includeNsfw && rand() < 0.6) {
+        for (const item of shuffled(nsfwPool, rand)) {
+            if (add(item)) break
+        }
+    }
+
+    const baseValues = Object.fromEntries(WHIF_STATUS_KEYS.map((k) => [k, 0])) as WhifStatusMap
+    for (const item of picked) {
+        for (const k of WHIF_STATUS_KEYS) {
+            const b = item.bias[k]
+            if (typeof b === 'number' && b > 0) baseValues[k] = baseValues[k] + b
+        }
+    }
+    // ทุกค่าเริ่มใกล้ 0 (คนแปลกหน้า) นิสัยแค่ดันค่าตั้งต้นเล็กน้อย ไม่เกิน BASE_CAP
+    for (const k of WHIF_STATUS_KEYS) baseValues[k] = clamp100(Math.min(BASE_CAP, Math.round(baseValues[k] * 0.35)))
+
+    const ageless = picked.find((x) => x.ageless)
+    let age: number
+    let ageText: string
+    if (ageless?.ageless) {
+        const [lo, hi] = ageless.ageless
+        const years = Math.round((lo + rand() * (hi - lo)) / 10) * 10
+        age = 22 + Math.floor(rand() * 17)
+        ageText = 'อายุจริงราว ' + years + ' ปี ภายนอกดูเป็นผู้ใหญ่วัย ' + age
+    } else {
+        age = rollAdultAge(rand)
+        ageText = 'อายุ ' + age + ' ปี'
+    }
+
+    return { age, ageText, traits: picked.map((x) => x.label), baseValues }
+}
+`)
+
+writeFile('lib/whif/logic.ts', `import {
+    WHIF_STATUS_KEYS,
+    WHIF_STATUS_TH,
+    type WhifDialoguePct,
+    type WhifGuestCharacter,
+    type WhifStatusKey,
+    type WhifStatusMap,
+    type WhifTone,
+} from './types'
+
+export const NAME_TO_KEY: Record<string, WhifStatusKey> = {
+    รัก: 'affection',
+    ความรัก: 'affection',
+    affection: 'affection',
+    หลงใหล: 'obsession',
+    หลง: 'obsession',
+    obsession: 'obsession',
+    ไว้ใจ: 'trust',
+    ไว้วางใจ: 'trust',
+    trust: 'trust',
+    ชื่นชอบ: 'fondness',
+    ชอบ: 'fondness',
+    fondness: 'fondness',
+    รังเกียจ: 'aversion',
+    เกลียด: 'aversion',
+    aversion: 'aversion',
+    กลัว: 'fear',
+    หวาดกลัว: 'fear',
+    fear: 'fear',
+}
+
+export function clamp100(n: number): number {
+    if (typeof n !== 'number' || Number.isNaN(n)) return 0
+    return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+export function levelLabelTh(v: number): 'ต่ำ' | 'กลาง' | 'สูง' {
+    if (v >= 67) return 'สูง'
+    if (v >= 34) return 'กลาง'
+    return 'ต่ำ'
+}
+
+/** ทุกค่าเริ่มที่ 0 (เติมค่าตั้งต้นจากนิสัยได้เล็กน้อย) */
+export function defaultStatusMap(base?: Partial<WhifStatusMap>): WhifStatusMap {
+    const out = {} as WhifStatusMap
+    for (const k of WHIF_STATUS_KEYS) out[k] = clamp100(base?.[k] ?? 0)
+    return out
+}
+
+/** กันข้อมูลเก่า/ไม่ครบ: เติมคีย์ที่ขาดเป็น 0 */
+export function normalizeStatusMap(value: unknown): WhifStatusMap {
+    return defaultStatusMap((value && typeof value === 'object' ? value : {}) as Partial<WhifStatusMap>)
+}
+
+const THINK_BLOCK = /<think>[\\s\\S]*?<\\/think>/gi
+
+/** ลบ thinking, แท็กสถานะ/ตัวเลือก และแท็กที่ยังพิมพ์ไม่จบ ออกจากข้อความที่จะแสดง/เก็บ */
+export function cleanWhifReplyText(raw: string): string {
+    return String(raw ?? '')
+        .replace(THINK_BLOCK, '')
+        .replace(/<<[^<>]*>>/g, '')
+        .replace(/<<[^<>]*$/, '')
+        .trim()
+}
+
+function normalizeTagBody(body: string): string {
+    return body
+        .replace(/[＋]/g, '+')
+        .replace(/[－−–—]/g, '-')
+        .replace(/[：]/g, ':')
+        .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+}
+
+export type TagChange = { key: WhifStatusKey; delta: number }
+
+export type ParsedTags = {
+    /** มีแท็กค่าความสัมพันธ์ของตัวละครหลักหรือไม่ (รวมแท็ก <<ไม่เปลี่ยน>>) */
+    foundMain: boolean
+    noChange: boolean
+    main: TagChange[]
+    /** ค่าของผู้ร่วมฉากแต่ละคน (key = ชื่อที่โมเดลเขียน) */
+    guests: { name: string; changes: TagChange[] }[]
+    choices: string[]
+}
+
+const CHANGE_RE = /([\\u0E00-\\u0E7Fa-zA-Z_]+)\\s*[:=]?\\s*([+-])\\s*(\\d+(?:\\.\\d+)?)/g
+
+function parseChanges(body: string): TagChange[] {
+    const changes: TagChange[] = []
+    for (const m of body.matchAll(CHANGE_RE)) {
+        const name = m[1].replace(/^ความ/, '').toLowerCase()
+        const key = NAME_TO_KEY[name] ?? NAME_TO_KEY[m[1].toLowerCase()]
+        if (!key) continue
+        const mag = Math.min(10, Math.max(1, Math.round(parseFloat(m[3]))))
+        if (Number.isNaN(mag)) continue
+        changes.push({ key, delta: m[2] === '-' ? -mag : mag })
+    }
+    return changes
+}
+
+function parseChoices(body: string): string[] {
+    const rest = body.replace(/^ตัวเลือก\\s*:?/, '')
+    return rest
+        .split('|')
+        .map((s) =>
+            s
+                .trim()
+                .replace(/^(?:\\(?\\d+[).:]|[-•*])\\s*/, '')
+                .replace(/^["'“‘]+|["'”’]+$/g, '')
+                .trim()
+        )
+        .filter((s) => s.length > 0)
+        .map((s) => (s.length > 90 ? s.slice(0, 89) + '…' : s))
+        .slice(0, 3)
+}
+
+/**
+ * อ่านแท็กท้ายคำตอบ
+ *  <<รัก+2|กลัว-1>>            ค่าของตัวละครหลัก (ใช้แท็กสุดท้าย)
+ *  <<@ชื่อ:รัก+1|ไว้ใจ+2>>     ค่าของผู้ร่วมฉาก (ใช้แท็กสุดท้ายของแต่ละชื่อ)
+ *  <<ตัวเลือก: ก | ข | ค>>      ปุ่มตัวเลือกให้ผู้ใช้กดต่อเรื่อง (ใช้แท็กสุดท้าย)
+ */
+export function parseWhifTags(rawText: string): ParsedTags {
+    const src = String(rawText ?? '').replace(THINK_BLOCK, '')
+    const out: ParsedTags = { foundMain: false, noChange: false, main: [], guests: [], choices: [] }
+    const bodies = [...src.matchAll(/<<([^<>]*)>>/g)].map((m) => normalizeTagBody(String(m[1] ?? '')).trim())
+
+    let mainBody: string | undefined
+    let choiceBody: string | undefined
+    const guestBodies = new Map<string, string>()
+    for (const body of bodies) {
+        if (!body) continue
+        const guest = /^@\\s*([^:|]+?)\\s*:\\s*(.*)$/.exec(body)
+        if (guest) {
+            guestBodies.set(guest[1].trim(), guest[2])
+        } else if (/^ตัวเลือก/.test(body)) {
+            choiceBody = body
+        } else {
+            mainBody = body
+        }
+    }
+
+    if (mainBody !== undefined) {
+        out.foundMain = true
+        if (mainBody.includes('ไม่เปลี่ยน')) out.noChange = true
+        out.main = parseChanges(mainBody)
+    }
+    for (const [name, body] of guestBodies) out.guests.push({ name, changes: parseChanges(body) })
+    if (choiceBody !== undefined) out.choices = parseChoices(choiceBody)
+    return out
+}
+
+/** จับคู่ชื่อในแท็กกับผู้ร่วมฉาก (ตรงทั้งหมดก่อน แล้วค่อยแบบมีคำนี้อยู่ในชื่อ) */
+export function matchGuest<T extends { name: string }>(guests: T[], tagName: string): T | undefined {
+    const n = tagName.trim().toLowerCase()
+    if (!n) return undefined
+    return (
+        guests.find((g) => g.name.trim().toLowerCase() === n) ??
+        guests.find((g) => {
+            const gn = g.name.trim().toLowerCase()
+            return gn.includes(n) || n.includes(gn)
+        })
+    )
+}
+
+/** ใช้การเปลี่ยนแปลงกับค่าชุดหนึ่ง: บวกได้รวมไม่เกิน budget ต่อเทิร์น ลดได้ไม่จำกัด */
+export function applyChanges(
+    values: WhifStatusMap,
+    changes: TagChange[],
+    positiveBudget = 15
+): { next: WhifStatusMap; changed: boolean } {
+    const next: WhifStatusMap = { ...values }
+    let budget = positiveBudget
+    let changed = false
+    for (const c of changes) {
+        let delta = c.delta
+        if (delta > 0) {
+            delta = Math.min(delta, budget)
+            budget -= delta
+            if (delta <= 0) continue
+        }
+        const updated = clamp100(next[c.key] + delta)
+        if (updated !== next[c.key]) {
+            next[c.key] = updated
+            changed = true
+        }
+    }
+    return { next, changed }
+}
+
+// ---------------- พรอมต์ ----------------
+
+const TONE_LINE: Record<WhifTone, string> = {
+    auto: '',
+    hl: 'แนวเรื่อง: โรแมนซ์ชาย-หญิง (HL) ใช้สรรพนามและบทบาทให้เข้ากับแนวนี้',
+    bl: 'แนวเรื่อง: โรแมนซ์ชาย-ชาย (BL) ใช้สรรพนามและบทบาทให้เข้ากับแนวนี้',
+    gl: 'แนวเรื่อง: โรแมนซ์หญิง-หญิง (GL) ใช้สรรพนามและบทบาทให้เข้ากับแนวนี้',
+}
+
+const RATIO_LINE: Record<WhifDialoguePct, string> = {
+    90: 'เน้นบทพูดต่อเนื่องเป็นหลัก แทบไม่บรรยาย แทรกท่าทางสั้นๆ ไม่เกิน 1 ประโยคต่อช่วง',
+    70: 'บทพูดเป็นหลัก คำบรรยายสั้นๆ แทรกเป็นช่วงๆ ห้ามบรรยายยาวติดกันเกิน 2 ประโยค',
+    50: 'บทพูดกับคำบรรยายสัดส่วนพอๆ กัน',
+    30: 'เน้นบรรยายความรู้สึก ฉาก และบรรยากาศแบบนิยาย แทรกบทพูดสั้นๆ ของตัวละคร',
+}
+
+export function statusLine(values: WhifStatusMap): string {
+    return WHIF_STATUS_KEYS.map((k) => WHIF_STATUS_TH[k] + ':' + levelLabelTh(values[k]) + '(' + values[k] + ')').join(' | ')
+}
+
+export type ScenePromptInput = {
+    characterName: string
+    values: WhifStatusMap
+    traits: string[]
+    ageText?: string
+    guests: Pick<WhifGuestCharacter, 'name' | 'roleHint' | 'traits' | 'brief' | 'values'>[]
+    tone: WhifTone
+    dialoguePct: WhifDialoguePct
+    choicesEnabled: boolean
+}
+
+/** บล็อกพรอมต์ที่ต่อท้าย description ของตัวละครตอนสร้างข้อความ */
+export function buildScenePromptText(p: ScenePromptInput): string {
+    const lines: string[] = []
+
+    const personaBits = [p.ageText, p.traits.length > 0 ? 'นิสัย ' + p.traits.join(', ') : '']
+        .filter(Boolean)
+        .join(' | ')
+    const adultNote = 'ทุกตัวละครเป็นผู้ใหญ่ 18+ ปฏิเสธได้ตามความรู้สึก'
+
+    if (p.guests.length > 0) {
+        lines.push(
+            '[ตัวละครในฉาก: ' +
+                p.characterName +
+                ' (หลัก) + ' +
+                p.guests
+                    .map((g) => g.name + ' [' + ((g.traits.join(', ') || g.roleHint || g.brief) ?? '') + ']')
+                    .join(' / ') +
+                ' — เขียนบทพูดและท่าทางของแต่ละคนแยกกันให้ชัด ขึ้นต้นด้วยชื่อคนพูด ทุกคนมีความรู้สึกต่อผู้ใช้เป็นของตัวเอง]'
+        )
+        for (const g of p.guests) {
+            if (g.brief) lines.push('[ข้อมูล ' + g.name + ': ' + g.brief + ']')
+        }
+    }
+
+    lines.push(
+        '[ความรู้สึกของ ' + p.characterName + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(p.values) + (personaBits ? ' | ' + personaBits : '') + ' | ' + adultNote + ']'
+    )
+    for (const g of p.guests) {
+        lines.push('[ความรู้สึกของ ' + g.name + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(g.values) + ']')
+    }
+
+    lines.push(
+        '[รัก=ผูกพันอบอุ่น, หลงใหล=ติดพันอยากครอบครอง, ไว้ใจ=เปิดใจเล่าเรื่องส่วนตัว, ชื่นชอบ=ถูกใจเอ็นดู, รังเกียจ=ไม่ชอบหรือขยะแขยง, กลัว=หวาดระแวงเกรงกลัว ให้แสดงออกสอดคล้องกับระดับค่าของแต่ละคน ถ้ารังเกียจหรือกลัวสูงหรือไว้ใจต่ำ ให้ถอยห่างหรือปฏิเสธได้ ตอบเป็นบทพูด/ท่าทางภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือ thinking]'
+    )
+
+    const style = [TONE_LINE[p.tone], 'สัดส่วนการเขียน บทพูดประมาณ ' + p.dialoguePct + '% คำบรรยายประมาณ ' + (100 - p.dialoguePct) + '%: ' + RATIO_LINE[p.dialoguePct]]
+        .filter(Boolean)
+        .join(' | ')
+    lines.push('[' + style + ']')
+
+    const tagParts = [
+        'ท้ายข้อความทุกครั้งต้องมีแท็กสรุปผลของเทิร์นนี้ รูปแบบ <<ชื่อค่า+จำนวน|ชื่อค่า-จำนวน>> จำนวน 1-5 ชื่อค่าใช้ได้เฉพาะ รัก/หลงใหล/ไว้ใจ/ชื่นชอบ/รังเกียจ/กลัว ของ ' +
+            p.characterName +
+            ' เช่น <<รัก+2|กลัว-1>> เลือกเฉพาะค่าที่เปลี่ยนจริงตามเหตุการณ์ในเทิร์นนี้ ถ้าไม่มีอะไรเปลี่ยนให้ใช้ <<ไม่เปลี่ยน>>',
+    ]
+    if (p.guests.length > 0) {
+        tagParts.push(
+            'ผู้ร่วมฉากแต่ละคนที่ค่าเปลี่ยนให้ใส่แท็กแยกของตัวเอง รูปแบบ <<@ชื่อ:รัก+1|ไว้ใจ+2>> เช่น <<@' +
+                p.guests[0].name +
+                ':ชื่นชอบ+2>>'
+        )
+    }
+    if (p.choicesEnabled) {
+        tagParts.push(
+            'จากนั้นปิดท้ายด้วยแท็กตัวเลือก 3 ข้อให้ผู้ใช้กดต่อเรื่อง สั้นๆ ข้อละไม่เกิน 1 ประโยค เป็นสิ่งที่ผู้ใช้พูดหรือทำต่อได้ ต่างทิศทางกัน รูปแบบ <<ตัวเลือก: ข้อ 1 | ข้อ 2 | ข้อ 3>>'
+        )
+    }
+    tagParts.push('ห้ามอธิบายแท็ก')
+    lines.push('[' + tagParts.join(' ') + ']')
+
+    return lines.join('\\n')
 }
 `)
 
@@ -190,133 +795,83 @@ import { mmkvStorage } from '@lib/storage/MMKV'
 import { computeSceneTune } from './contextScaler'
 import { getWhifDeviceProfile } from './device'
 import {
-    WHIF_STATUS_KEYS,
-    WHIF_STATUS_TH,
+    applyChanges,
+    buildScenePromptText,
+    cleanWhifReplyText,
+    clamp100,
+    defaultStatusMap,
+    matchGuest,
+    normalizeStatusMap,
+    parseWhifTags,
+    type TagChange,
+} from './logic'
+import { rollPersona } from './traits'
+import {
+    WHIF_DIALOGUE_STEPS,
+    type WhifDialoguePct,
     type WhifGuestCharacter,
+    type WhifGuestSeed,
     type WhifPersonaProfile,
     type WhifSceneRoom,
     type WhifStatusKey,
     type WhifStatusMap,
-    type WhifTraitItem,
+    type WhifTone,
     type WhifTunePreset,
 } from './types'
 
-export const WHIF_TRAIT_POOL: WhifTraitItem[] = [
-    { id: 'clingy', label: 'ขี้อ้อน', bias: { affection: 15, comfort: 10 } },
-    { id: 'tsundere', label: 'ปากแข็งใจอ่อน', bias: { shyness: 25, desire: 10, comfort: -5 } },
-    { id: 'jealous', label: 'ขี้หึง', bias: { affection: 10, trust: -10 } },
-    { id: 'teasing', label: 'ชอบแกล้ง', bias: { boldness: 20, comfort: 10 } },
-    { id: 'dominant', label: 'ชอบเป็นฝ่ายนำ', bias: { boldness: 25, desire: 15 } },
-    { id: 'submissive', label: 'ชอบให้อีกฝ่ายนำ', bias: { shyness: 15, comfort: 10 } },
-    { id: 'hidden_bold', label: 'ขี้อายแต่ลึกๆ กล้า', bias: { shyness: 20, boldness: 15 } },
-    {
-        id: 'nsfw_flirt',
-        label: 'ยั่วยวนเปิดเผย (NSFW)',
-        nsfw: true,
-        bias: { desire: 25, arousal: 20, boldness: 15 },
-    },
-    {
-        id: 'nsfw_shy_kink',
-        label: 'เขินง่ายแต่ใฝ่รู้เรื่องบนเตียง (NSFW)',
-        nsfw: true,
-        bias: { shyness: 25, desire: 20, arousal: 10 },
-    },
-    {
-        id: 'nsfw_heat',
-        label: 'เร่าร้อนตามอารมณ์เมื่อสบายใจ (NSFW)',
-        nsfw: true,
-        bias: { desire: 20, arousal: 25, comfort: 15 },
-    },
-]
+export { cleanWhifReplyText } from './logic'
 
-export const WHIF_GUEST_PRESETS: WhifGuestCharacter[] = [
+/** ผู้ร่วมฉากสำเร็จรูป (ดึงตัวละครจากคลังของผู้ใช้มาร่วมฉากได้ด้วย) */
+export const WHIF_GUEST_PRESETS: WhifGuestSeed[] = [
     { id: 'guest_bestie', name: 'เพื่อนสนิทตัวป่วน', roleHint: 'คอยแซวและเปิดประเด็น', traits: ['ชอบแกล้ง', 'ขี้อ้อน'] },
-    { id: 'guest_senpai', name: 'รุ่นพี่สายยั่ว', roleHint: 'ยั่วเก่งและคุมจังหวะบทสนทนา', traits: ['ชอบเป็นฝ่ายนำ', 'ยั่วยวนเปิดเผย (NSFW)'] },
-    { id: 'guest_ally', name: 'คนคุ้นเคยสายซัพพอร์ต', roleHint: 'ช่วยคลายบรรยากาศและรับฟัง', traits: ['ขี้อายแต่ลึกๆ กล้า'] },
+    { id: 'guest_senpai', name: 'รุ่นพี่สายยั่ว', roleHint: 'ยั่วเก่งและคุมจังหวะบทสนทนา', traits: ['ชอบเป็นฝ่ายนำ', 'ยั่วยวนเปิดเผยตรงไปตรงมา'] },
+    { id: 'guest_ally', name: 'คนคุ้นเคยสายซัพพอร์ต', roleHint: 'ช่วยคลายบรรยากาศและรับฟัง', traits: ['ขี้อายแต่ลึกๆ กล้ากว่าที่คิด'] },
 ]
 
-const NAME_TO_KEY: Record<string, WhifStatusKey> = {
-    สนิท: 'affection',
-    affection: 'affection',
-    closeness: 'affection',
-    ไว้ใจ: 'trust',
-    trust: 'trust',
-    เขิน: 'shyness',
-    shyness: 'shyness',
-    กล้า: 'boldness',
-    boldness: 'boldness',
-    ปรารถนา: 'desire',
-    desire: 'desire',
-    สบายใจ: 'comfort',
-    comfort: 'comfort',
-    เงี่ยน: 'arousal',
-    arousal: 'arousal',
-}
+export type WhifActorId = 'main' | string
 
-export function clamp100(n: number): number {
-    if (typeof n !== 'number' || Number.isNaN(n)) return 0
-    return Math.max(0, Math.min(100, Math.round(n)))
-}
+const makeInitialRoom = (chatId: string, mainName: string, persona?: WhifPersonaProfile): WhifSceneRoom => ({
+    chatId,
+    mainName,
+    guests: [],
+    values: defaultStatusMap(persona?.baseValues),
+    history: [],
+    persona,
+    tone: 'auto',
+    dialoguePct: 70,
+    choicesEnabled: true,
+    choices: [],
+})
 
-export function levelLabelTh(v: number): 'ต่ำ' | 'กลาง' | 'สูง' {
-    if (v >= 67) return 'สูง'
-    if (v >= 34) return 'กลาง'
-    return 'ต่ำ'
-}
-
-export function defaultStatusMap(base?: Partial<WhifStatusMap>): WhifStatusMap {
+/** ซ่อมข้อมูลห้องที่อ่านจาก storage ให้ครบทุกฟิลด์เสมอ กันแอปพังเพราะข้อมูลเก่า/ไม่ครบ */
+function sanitizeRoom(chatId: string, raw: any): WhifSceneRoom {
+    const base = makeInitialRoom(chatId, String(raw?.mainName ?? 'ตัวละครหลัก'), raw?.persona)
+    const dialogue = WHIF_DIALOGUE_STEPS.includes(raw?.dialoguePct) ? raw.dialoguePct : 70
+    const tone: WhifTone = ['auto', 'hl', 'bl', 'gl'].includes(raw?.tone) ? raw.tone : 'auto'
+    const guests: WhifGuestCharacter[] = Array.isArray(raw?.guests)
+        ? raw.guests
+              .filter((g: any) => g && typeof g.id === 'string' && typeof g.name === 'string')
+              .map((g: any) => ({
+                  id: g.id,
+                  name: g.name,
+                  roleHint: String(g.roleHint ?? ''),
+                  traits: Array.isArray(g.traits) ? g.traits.map(String) : [],
+                  brief: typeof g.brief === 'string' ? g.brief : undefined,
+                  libraryId: typeof g.libraryId === 'number' ? g.libraryId : undefined,
+                  values: normalizeStatusMap(g.values),
+                  history: Array.isArray(g.history) ? g.history.map(normalizeStatusMap) : [],
+              }))
+        : []
     return {
-        affection: 0,
-        trust: 0,
-        shyness: 30,
-        boldness: 30,
-        desire: 0,
-        comfort: 40,
-        arousal: 0,
-        ...(base ?? {}),
+        ...base,
+        guests,
+        values: normalizeStatusMap(raw?.values),
+        history: Array.isArray(raw?.history) ? raw.history.map(normalizeStatusMap) : [],
+        tone,
+        dialoguePct: dialogue as WhifDialoguePct,
+        choicesEnabled: raw?.choicesEnabled !== false,
+        choices: Array.isArray(raw?.choices) ? raw.choices.map(String).slice(0, 3) : [],
     }
-}
-
-/** ลบ thinking, แท็กสถานะ และแท็กที่ยังพิมพ์ไม่จบ ออกจากข้อความที่จะแสดง/เก็บ */
-export function cleanWhifReplyText(raw: string): string {
-    let out = String(raw ?? '')
-    out = out.replace(/<think>[\\s\\S]*?<\\/think>/gi, '')
-    return out
-        .replace(/<<[^<>]*>>/g, '')
-        .replace(/<<[^<>]*$/, '')
-        .trim()
-}
-
-function normalizeTagBody(body: string): string {
-    return body
-        .replace(/[＋]/g, '+')
-        .replace(/[－−–—]/g, '-')
-        .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-}
-
-type TagChange = { key: WhifStatusKey; delta: number }
-
-export function parseWhifTags(rawText: string): { found: boolean; noChange: boolean; changes: TagChange[] } {
-    const src = String(rawText ?? '').replace(/<think>[\\s\\S]*?<\\/think>/gi, '')
-    const tags = [...src.matchAll(/<<([^<>]*)>>/g)]
-    if (tags.length === 0) return { found: false, noChange: false, changes: [] }
-
-    const changes: TagChange[] = []
-    let noChange = false
-    // ใช้เฉพาะแท็กสุดท้ายของข้อความ กันโมเดลพิมพ์ตัวอย่างซ้ำหลายอัน
-    const body = normalizeTagBody(String(tags[tags.length - 1][1] ?? ''))
-    if (body.includes('ไม่เปลี่ยน')) noChange = true
-
-    const re = /([\\u0E00-\\u0E7Fa-zA-Z_]+)\\s*[:=]?\\s*([+-])\\s*(\\d+(?:\\.\\d+)?)/g
-    for (const m of body.matchAll(re)) {
-        const name = m[1].replace(/^ความ/, '').toLowerCase()
-        const key = NAME_TO_KEY[name]
-        if (!key) continue
-        const mag = Math.min(10, Math.max(1, Math.round(parseFloat(m[3]))))
-        if (Number.isNaN(mag)) continue
-        changes.push({ key, delta: m[2] === '-' ? -mag : mag })
-    }
-    return { found: true, noChange, changes }
 }
 
 type WhifStore = {
@@ -330,257 +885,269 @@ type WhifStore = {
     setModelSetupRamMb: (ram?: number) => void
     randomizePersona: (id: string | number, name?: string, includeNsfw?: boolean) => WhifPersonaProfile
     ensureRoom: (chatId: string | number, mainId?: string | number, mainName?: string) => WhifSceneRoom
-    toggleGuest: (chatId: string | number, guest: WhifGuestCharacter) => void
-    adjustStatus: (chatId: string | number, key: WhifStatusKey, delta: number, mainId?: string | number) => void
-    undoStatus: (chatId: string | number) => void
-    resetStatus: (chatId: string | number, mainId?: string | number) => void
+    toggleGuest: (chatId: string | number, guest: WhifGuestSeed) => void
+    setTone: (chatId: string | number, tone: WhifTone) => void
+    setDialoguePct: (chatId: string | number, pct: WhifDialoguePct) => void
+    setChoicesEnabled: (chatId: string | number, enabled: boolean) => void
+    clearChoices: (chatId: string | number) => void
+    adjustStatus: (chatId: string | number, who: WhifActorId, key: WhifStatusKey, delta: number, mainId?: string | number) => void
+    undoStatus: (chatId: string | number, who: WhifActorId) => void
+    resetStatus: (chatId: string | number, who: WhifActorId, mainId?: string | number) => void
     applyReplyTags: (chatId: string | number, rawText: string) => string
     runSceneAutoTune: (chatId: string | number) => WhifTunePreset
     buildScenePrompt: (chatId: string | number, characterName?: string, characterId?: string | number) => string
 }
-
-const makeInitialRoom = (chatId: string, mainName: string, persona?: WhifPersonaProfile): WhifSceneRoom => ({
-    chatId,
-    mainName,
-    guests: [],
-    values: defaultStatusMap(persona?.baseValues),
-    history: [],
-    persona,
-})
 
 const computeTuneFor = (guestCount: number): WhifTunePreset => {
     const dev = getWhifDeviceProfile()
     return computeSceneTune({ guestCount, ramMb: dev.ramMb, deviceName: dev.deviceName })
 }
 
+const pushHistory = (history: WhifStatusMap[], values: WhifStatusMap) => [...history.slice(-19), { ...values }]
+
 export const useWhifStore = create<WhifStore>()(
     persist(
-        (set, get) => ({
-            personas: {},
-            rooms: {},
-            tune: computeTuneFor(0),
-            autoTuneEnabled: true,
-
-            setAutoTuneEnabled: (enabled) => set({ autoTuneEnabled: Boolean(enabled) }),
-            setModelSetupRamMb: (ram) => set({ modelSetupRamMb: ram }),
-
-            randomizePersona: (id, name = 'ตัวละคร', includeNsfw = true) => {
-                const safeId = String(id || 'draft-char')
-                const pool = WHIF_TRAIT_POOL.filter((t) => includeNsfw || !t.nsfw)
-                const activePool = pool.length > 0 ? pool : WHIF_TRAIT_POOL
-                const count = Math.random() < 0.5 ? 1 : 2
-                const picked = [...activePool].sort(() => Math.random() - 0.5).slice(0, count)
-                const age = 18 + Math.floor(Math.random() * 16)
-
-                const baseValues: WhifStatusMap = {
-                    affection: 0,
-                    trust: 0,
-                    shyness: 25 + Math.floor(Math.random() * 25),
-                    boldness: 25 + Math.floor(Math.random() * 25),
-                    desire: 0,
-                    comfort: 35 + Math.floor(Math.random() * 20),
-                    arousal: 0,
-                }
-                for (const item of picked) {
-                    for (const k of WHIF_STATUS_KEYS) {
-                        const b = item.bias[k]
-                        if (typeof b === 'number') baseValues[k] = clamp100(baseValues[k] + b)
-                    }
-                }
-
-                const existing = get().personas[safeId]
-                const profile: WhifPersonaProfile = {
-                    id: safeId,
-                    name: String(name || existing?.name || 'ตัวละคร'),
-                    age,
-                    traits: picked.map((p) => p.label),
-                    canRefuse: true,
-                    baseValues,
-                }
-                set((state) => ({ personas: { ...state.personas, [safeId]: profile } }))
-                return profile
-            },
-
-            ensureRoom: (chatId, mainId, mainName = 'ตัวละครหลัก') => {
-                const safeChat = String(chatId ?? 'default-chat')
-                const current = get().rooms[safeChat]
-                if (current) return current
-                const persona = mainId !== undefined ? get().personas[String(mainId)] : undefined
-                const room = makeInitialRoom(safeChat, String(mainName || 'ตัวละครหลัก'), persona)
-                set((state) => ({ rooms: { ...state.rooms, [safeChat]: room } }))
-                return room
-            },
-
-            toggleGuest: (chatId, guest) => {
+        (set, get) => {
+            /** แก้ห้องหนึ่งห้อง (สร้างให้ถ้ายังไม่มี) */
+            const updateRoom = (
+                chatId: string | number,
+                fn: (room: WhifSceneRoom) => WhifSceneRoom | null,
+                persona?: WhifPersonaProfile
+            ) => {
                 const safeChat = String(chatId ?? 'default-chat')
                 set((state) => {
-                    const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, 'ตัวละครหลัก')
-                    const exists = room.guests.some((g) => g.id === guest.id)
-                    const nextGuests = exists
-                        ? room.guests.filter((g) => g.id !== guest.id)
-                        : [...room.guests, guest]
-                    return {
-                        tune: computeTuneFor(nextGuests.length),
-                        rooms: { ...state.rooms, [safeChat]: { ...room, guests: nextGuests } },
-                    }
-                })
-            },
-
-            adjustStatus: (chatId, key, delta, mainId) => {
-                const safeChat = String(chatId ?? 'default-chat')
-                set((state) => {
-                    const persona = mainId !== undefined ? state.personas[String(mainId)] : undefined
                     const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, 'ตัวละครหลัก', persona)
-                    const nextVal = clamp100((room.values[key] ?? 0) + delta)
-                    if (nextVal === room.values[key]) return state
-                    return {
-                        rooms: {
-                            ...state.rooms,
-                            [safeChat]: {
-                                ...room,
-                                history: [...room.history.slice(-19), { ...room.values }],
-                                values: { ...room.values, [key]: nextVal },
-                            },
-                        },
-                    }
+                    const next = fn(room)
+                    if (!next) return state
+                    return { rooms: { ...state.rooms, [safeChat]: next } }
                 })
-            },
+            }
 
-            undoStatus: (chatId) => {
-                const safeChat = String(chatId ?? 'default-chat')
-                set((state) => {
-                    const room = state.rooms[safeChat]
-                    if (!room || room.history.length === 0) return state
-                    const prev = room.history[room.history.length - 1]
-                    return {
-                        rooms: {
-                            ...state.rooms,
-                            [safeChat]: { ...room, values: prev, history: room.history.slice(0, -1) },
-                        },
+            return {
+                personas: {},
+                rooms: {},
+                tune: computeTuneFor(0),
+                autoTuneEnabled: true,
+
+                setAutoTuneEnabled: (enabled) => set({ autoTuneEnabled: Boolean(enabled) }),
+                setModelSetupRamMb: (ram) => set({ modelSetupRamMb: ram }),
+
+                randomizePersona: (id, name = 'ตัวละคร', includeNsfw = true) => {
+                    const safeId = String(id || 'draft-char')
+                    const rolled = rollPersona(includeNsfw)
+                    const existing = get().personas[safeId]
+                    const profile: WhifPersonaProfile = {
+                        id: safeId,
+                        name: String(name || existing?.name || 'ตัวละคร'),
+                        age: rolled.age,
+                        ageText: rolled.ageText,
+                        traits: rolled.traits,
+                        canRefuse: true,
+                        baseValues: rolled.baseValues,
                     }
-                })
-            },
+                    set((state) => ({ personas: { ...state.personas, [safeId]: profile } }))
+                    return profile
+                },
 
-            resetStatus: (chatId, mainId) => {
-                const safeChat = String(chatId ?? 'default-chat')
-                set((state) => {
-                    const persona = mainId !== undefined ? state.personas[String(mainId)] : undefined
-                    const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, 'ตัวละครหลัก', persona)
-                    const fresh = defaultStatusMap(room.persona?.baseValues ?? persona?.baseValues)
-                    return {
-                        rooms: {
-                            ...state.rooms,
-                            [safeChat]: {
-                                ...room,
-                                history: [...room.history.slice(-19), { ...room.values }],
-                                values: fresh,
-                            },
-                        },
-                    }
-                })
-            },
+                ensureRoom: (chatId, mainId, mainName = 'ตัวละครหลัก') => {
+                    const safeChat = String(chatId ?? 'default-chat')
+                    const current = get().rooms[safeChat]
+                    if (current) return current
+                    const persona = mainId !== undefined ? get().personas[String(mainId)] : undefined
+                    const room = makeInitialRoom(safeChat, String(mainName || 'ตัวละครหลัก'), persona)
+                    set((state) => ({ rooms: { ...state.rooms, [safeChat]: room } }))
+                    return room
+                },
 
-            // อ่านแท็ก <<สนิท+2|เขิน-1>> ท้ายคำตอบ แล้วปรับค่า คืนข้อความที่ตัดแท็ก/thinking ออกแล้ว
-            applyReplyTags: (chatId, rawText) => {
-                const safeChat = String(chatId ?? 'default-chat')
-                const src = String(rawText ?? '')
-                const cleaned = cleanWhifReplyText(src)
-                if (!cleaned) return cleaned
-
-                const parsed = parseWhifTags(src)
-                let changes = parsed.changes
-                // โมเดลเล็กมักลืมแท็ก: ถ้าไม่มีแท็กเลย ให้ขยับเล็กน้อยตามที่คุยต่อเนื่อง
-                if (!parsed.found) {
-                    changes = [
-                        { key: 'affection', delta: 1 },
-                        { key: 'comfort', delta: 1 },
-                    ]
-                } else if (parsed.noChange && changes.length === 0) {
-                    return cleaned
-                }
-                if (changes.length === 0) return cleaned
-
-                set((state) => {
-                    const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, 'ตัวละครหลัก')
-                    const next: WhifStatusMap = { ...room.values }
-                    let positiveBudget = 15
-                    let changed = false
-                    for (const c of changes) {
-                        let delta = c.delta
-                        if (delta > 0) {
-                            delta = Math.min(delta, positiveBudget)
-                            positiveBudget -= delta
-                            if (delta <= 0) continue
+                toggleGuest: (chatId, seed) => {
+                    const safeChat = String(chatId ?? 'default-chat')
+                    set((state) => {
+                        const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, 'ตัวละครหลัก')
+                        const exists = room.guests.some((g) => g.id === seed.id)
+                        const nextGuests: WhifGuestCharacter[] = exists
+                            ? room.guests.filter((g) => g.id !== seed.id)
+                            : [...room.guests, { ...seed, values: defaultStatusMap(), history: [] }]
+                        return {
+                            tune: computeTuneFor(nextGuests.length),
+                            rooms: { ...state.rooms, [safeChat]: { ...room, guests: nextGuests } },
                         }
-                        const updated = clamp100(next[c.key] + delta)
-                        if (updated !== next[c.key]) {
-                            next[c.key] = updated
+                    })
+                },
+
+                setTone: (chatId, tone) => updateRoom(chatId, (room) => ({ ...room, tone })),
+                setDialoguePct: (chatId, pct) => updateRoom(chatId, (room) => ({ ...room, dialoguePct: pct })),
+                setChoicesEnabled: (chatId, enabled) =>
+                    updateRoom(chatId, (room) => ({
+                        ...room,
+                        choicesEnabled: enabled,
+                        choices: enabled ? room.choices : [],
+                    })),
+                clearChoices: (chatId) =>
+                    updateRoom(chatId, (room) => (room.choices.length === 0 ? null : { ...room, choices: [] })),
+
+                adjustStatus: (chatId, who, key, delta, mainId) => {
+                    const persona = mainId !== undefined ? get().personas[String(mainId)] : undefined
+                    updateRoom(
+                        chatId,
+                        (room) => {
+                            if (who === 'main') {
+                                const nextVal = clamp100((room.values[key] ?? 0) + delta)
+                                if (nextVal === room.values[key]) return null
+                                return {
+                                    ...room,
+                                    history: pushHistory(room.history, room.values),
+                                    values: { ...room.values, [key]: nextVal },
+                                }
+                            }
+                            let changed = false
+                            const guests = room.guests.map((g) => {
+                                if (g.id !== who) return g
+                                const nextVal = clamp100((g.values[key] ?? 0) + delta)
+                                if (nextVal === g.values[key]) return g
+                                changed = true
+                                return {
+                                    ...g,
+                                    history: pushHistory(g.history, g.values),
+                                    values: { ...g.values, [key]: nextVal },
+                                }
+                            })
+                            return changed ? { ...room, guests } : null
+                        },
+                        persona
+                    )
+                },
+
+                undoStatus: (chatId, who) =>
+                    updateRoom(chatId, (room) => {
+                        if (who === 'main') {
+                            if (room.history.length === 0) return null
+                            return {
+                                ...room,
+                                values: room.history[room.history.length - 1],
+                                history: room.history.slice(0, -1),
+                            }
+                        }
+                        let changed = false
+                        const guests = room.guests.map((g) => {
+                            if (g.id !== who || g.history.length === 0) return g
+                            changed = true
+                            return { ...g, values: g.history[g.history.length - 1], history: g.history.slice(0, -1) }
+                        })
+                        return changed ? { ...room, guests } : null
+                    }),
+
+                resetStatus: (chatId, who, mainId) => {
+                    const persona = mainId !== undefined ? get().personas[String(mainId)] : undefined
+                    updateRoom(
+                        chatId,
+                        (room) => {
+                            if (who === 'main') {
+                                const fresh = defaultStatusMap(room.persona?.baseValues ?? persona?.baseValues)
+                                return { ...room, history: pushHistory(room.history, room.values), values: fresh }
+                            }
+                            return {
+                                ...room,
+                                guests: room.guests.map((g) =>
+                                    g.id === who
+                                        ? { ...g, history: pushHistory(g.history, g.values), values: defaultStatusMap() }
+                                        : g
+                                ),
+                            }
+                        },
+                        persona
+                    )
+                },
+
+                // อ่านแท็กท้ายคำตอบ (ค่าตัวละครหลัก / ผู้ร่วมฉาก / ตัวเลือก) แล้วปรับค่า คืนข้อความที่ตัดแท็กและ thinking ออกแล้ว
+                applyReplyTags: (chatId, rawText) => {
+                    const safeChat = String(chatId ?? 'default-chat')
+                    const src = String(rawText ?? '')
+                    const cleaned = cleanWhifReplyText(src)
+                    if (!cleaned) return cleaned
+
+                    const parsed = parseWhifTags(src)
+                    let mainChanges: TagChange[] = parsed.main
+                    // โมเดลเล็กมักลืมแท็ก: ถ้าไม่มีแท็กเลย ให้ขยับเล็กน้อยตามที่คุยต่อเนื่อง
+                    if (!parsed.foundMain) {
+                        mainChanges = [
+                            { key: 'affection', delta: 1 },
+                            { key: 'fondness', delta: 1 },
+                        ]
+                    }
+
+                    updateRoom(safeChat, (room) => {
+                        let next: WhifSceneRoom = room
+                        let changed = false
+
+                        if (mainChanges.length > 0) {
+                            const r = applyChanges(room.values, mainChanges)
+                            if (r.changed) {
+                                next = { ...next, history: pushHistory(room.history, room.values), values: r.next }
+                                changed = true
+                            }
+                        }
+
+                        if (parsed.guests.length > 0 && room.guests.length > 0) {
+                            const touched = new Map<string, TagChange[]>()
+                            for (const g of parsed.guests) {
+                                const target = matchGuest(room.guests, g.name)
+                                if (target) touched.set(target.id, g.changes)
+                            }
+                            if (touched.size > 0) {
+                                const guests = next.guests.map((g) => {
+                                    const changes = touched.get(g.id)
+                                    if (!changes || changes.length === 0) return g
+                                    const r = applyChanges(g.values, changes)
+                                    if (!r.changed) return g
+                                    changed = true
+                                    return { ...g, history: pushHistory(g.history, g.values), values: r.next }
+                                })
+                                next = { ...next, guests }
+                            }
+                        }
+
+                        // ตัวเลือกเปลี่ยนทุกครั้งที่มีคำตอบใหม่ (ไม่มีแท็ก = ไม่มีปุ่ม)
+                        const nextChoices = room.choicesEnabled ? parsed.choices : []
+                        if (nextChoices.join('\\u0001') !== room.choices.join('\\u0001')) {
+                            next = { ...next, choices: nextChoices }
                             changed = true
                         }
-                    }
-                    if (!changed) return state
-                    return {
-                        rooms: {
-                            ...state.rooms,
-                            [safeChat]: {
-                                ...room,
-                                history: [...room.history.slice(-19), { ...room.values }],
-                                values: next,
-                            },
-                        },
-                    }
-                })
-                return cleaned
-            },
+                        return changed ? next : null
+                    })
+                    return cleaned
+                },
 
-            // คำนวณค่าจูนใหม่ (อ่านแรม/รุ่นเครื่อง + จำนวนตัวละครในฉาก) เก็บไว้โชว์ และคืนให้ใช้งาน
-            runSceneAutoTune: (chatId) => {
-                const safeChat = String(chatId ?? 'default-chat')
-                const guestCount = get().rooms[safeChat]?.guests?.length ?? 0
-                const preset = computeTuneFor(guestCount)
-                if (preset.summary !== get().tune.summary) set({ tune: preset })
-                return preset
-            },
+                // คำนวณค่าจูนใหม่ (อ่านแรม/รุ่นเครื่อง + จำนวนตัวละครในฉาก) เก็บไว้โชว์ และคืนให้ใช้งาน
+                runSceneAutoTune: (chatId) => {
+                    const safeChat = String(chatId ?? 'default-chat')
+                    const guestCount = get().rooms[safeChat]?.guests?.length ?? 0
+                    const preset = computeTuneFor(guestCount)
+                    if (preset.summary !== get().tune.summary) set({ tune: preset })
+                    return preset
+                },
 
-            buildScenePrompt: (chatId, characterName = 'ตัวละคร', characterId) => {
-                const safeChat = String(chatId ?? 'default-chat')
-                const state = get()
-                const persona = characterId !== undefined ? state.personas[String(characterId)] : undefined
-                const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, characterName, persona)
-                const v = room.values
-
-                const statusLine = WHIF_STATUS_KEYS.map(
-                    (k) => WHIF_STATUS_TH[k] + ':' + levelLabelTh(v[k]) + '(' + v[k] + ')'
-                ).join(' | ')
-
-                const traits = room.persona?.traits?.length ? room.persona.traits : persona?.traits ?? []
-                const traitText =
-                    traits.length > 0
-                        ? 'นิสัย ' + traits.join(', ') + ' (อายุ 18+, ปฏิเสธได้ตามความสบายใจ)'
-                        : 'อายุ 18+, ปฏิเสธได้ตามความสบายใจ'
-
-                const guestText =
-                    room.guests.length > 0
-                        ? 'ตัวละครในฉาก: ' +
-                          characterName +
-                          ' (หลัก) + ' +
-                          room.guests
-                              .map((g) => g.name + ' [' + (g.traits.join(', ') || g.roleHint) + ']')
-                              .join(' / ') +
-                          ' (แยกบทพูดแต่ละคนให้ชัดเจน)'
-                        : 'ตัวละครในฉาก: ' + characterName + ' (หลัก)'
-
-                return [
-                    '[' + guestText + ']',
-                    '[สถานะความสัมพันธ์ของ ' + characterName + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine + ' | ' + traitText + ']',
-                    '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะและการยินยอม ให้แสดงออกสอดคล้องกับระดับค่า ถ้าสบายใจหรือไว้ใจต่ำให้ปฏิเสธได้ ตอบเป็นบทพูด/ท่าทางภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือ thinking]',
-                    '[ท้ายข้อความทุกครั้งต้องมีแท็กสรุปผลของเทิร์นนี้ รูปแบบ <<ชื่อค่า+จำนวน|ชื่อค่า-จำนวน>> จำนวน 1-5 เช่น <<สนิท+2|เขิน-1>> เลือกเฉพาะค่าที่เปลี่ยนจริงตามเหตุการณ์ในเทิร์นนี้ ถ้าไม่มีอะไรเปลี่ยนให้ใช้ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]',
-                ].join('\\n')
-            },
-        }),
+                buildScenePrompt: (chatId, characterName = 'ตัวละคร', characterId) => {
+                    const safeChat = String(chatId ?? 'default-chat')
+                    const state = get()
+                    const persona = characterId !== undefined ? state.personas[String(characterId)] : undefined
+                    const room = state.rooms[safeChat] ?? makeInitialRoom(safeChat, characterName, persona)
+                    const activePersona = room.persona ?? persona
+                    return buildScenePromptText({
+                        characterName,
+                        values: room.values,
+                        traits: activePersona?.traits ?? [],
+                        ageText: activePersona?.ageText,
+                        guests: room.guests,
+                        tone: room.tone,
+                        dialoguePct: room.dialoguePct,
+                        choicesEnabled: room.choicesEnabled,
+                    })
+                },
+            }
+        },
         {
-            name: 'whif-ai-store-v2',
-            version: 2,
+            name: 'whif-ai-store-v3',
+            version: 3,
             storage: createJSONStorage(() => mmkvStorage as StateStorage),
             partialize: (state) => ({
                 personas: state.personas,
@@ -588,6 +1155,18 @@ export const useWhifStore = create<WhifStore>()(
                 autoTuneEnabled: state.autoTuneEnabled,
                 modelSetupRamMb: state.modelSetupRamMb,
             }),
+            merge: (persisted, current) => {
+                const p = (persisted ?? {}) as Partial<WhifStore>
+                const rooms: Record<string, WhifSceneRoom> = {}
+                for (const [id, raw] of Object.entries(p.rooms ?? {})) rooms[id] = sanitizeRoom(id, raw)
+                return {
+                    ...current,
+                    personas: p.personas ?? {},
+                    rooms,
+                    autoTuneEnabled: p.autoTuneEnabled ?? true,
+                    modelSetupRamMb: p.modelSetupRamMb,
+                }
+            },
         }
     )
 )
@@ -728,17 +1307,27 @@ export function applyWhifModelSetup(force: boolean): { applied: boolean; summary
 }
 `)
 
-writeFile('lib/whif/WhifSceneHeader.tsx', `import { useEffect, useState } from 'react'
+writeFile('lib/whif/WhifSceneHeader.tsx', `import { useEffect, useMemo, useState } from 'react'
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native'
 
 import { Characters } from '@lib/state/characters'
 import { useChatState } from '@lib/state/chat/state'
 
+import { clamp100, defaultStatusMap, levelLabelTh } from './logic'
 import { applyWhifModelSetup } from './modelTune'
-import { clamp100, defaultStatusMap, levelLabelTh, useWhifStore, WHIF_GUEST_PRESETS } from './store'
-import { WHIF_STATUS_KEYS, WHIF_STATUS_TH, type WhifStatusKey } from './types'
+import { useWhifStore, WHIF_GUEST_PRESETS, type WhifActorId } from './store'
+import {
+    WHIF_DIALOGUE_STEPS,
+    WHIF_STATUS_COLOR,
+    WHIF_STATUS_KEYS,
+    WHIF_STATUS_TH,
+    WHIF_TONES,
+    type WhifGuestSeed,
+    type WhifStatusKey,
+} from './types'
 
 const STEP = 5
+const BRIEF_MAX = 320
 
 const card = {
     backgroundColor: 'rgba(15, 23, 42, 0.96)',
@@ -757,6 +1346,64 @@ const smallBtn = (bg: string, border?: string) =>
         borderColor: border,
     }) as const
 
+const stepBtn = (bg: string) =>
+    ({
+        width: 26,
+        height: 22,
+        borderRadius: 6,
+        backgroundColor: bg,
+        alignItems: 'center',
+        justifyContent: 'center',
+    }) as const
+
+const actionBtn = (bg: string, border: string) =>
+    ({
+        flex: 1,
+        paddingVertical: 7,
+        borderRadius: 9,
+        backgroundColor: bg,
+        borderWidth: 1,
+        borderColor: border,
+        alignItems: 'center',
+    }) as const
+
+const chip = (active: boolean) =>
+    ({
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 999,
+        backgroundColor: active ? '#4338ca' : '#1e293b',
+        borderWidth: 1,
+        borderColor: active ? '#818cf8' : '#475569',
+    }) as const
+
+type LibraryItem = { id: number; name: string }
+
+const squash = (text: string) => text.replace(/\\s+/g, ' ').trim()
+
+async function buildLibrarySeed(libraryId: number, fallbackName: string): Promise<WhifGuestSeed> {
+    let brief: string | undefined
+    let name = fallbackName
+    try {
+        const row = await Characters.db.query.cardRow(libraryId)
+        if (row) {
+            name = row.name || fallbackName
+            const text = squash([row.personality, row.description].filter(Boolean).join(' '))
+            if (text) brief = text.length > BRIEF_MAX ? text.slice(0, BRIEF_MAX - 1) + '…' : text
+        }
+    } catch {
+        // ไม่มีข้อมูลการ์ดก็ยังดึงเข้าฉากได้ แค่ไม่มีคำอธิบายย่อ
+    }
+    return {
+        id: 'lib_' + libraryId,
+        libraryId,
+        name,
+        roleHint: 'ตัวละครจากคลังของคุณ',
+        traits: [],
+        brief,
+    }
+}
+
 export default function WhifSceneHeader() {
     const chatId = useChatState((s) => s.id)
     const characterId = Characters.useCharacterState((s) => s.id)
@@ -765,6 +1412,8 @@ export default function WhifSceneHeader() {
     const [expanded, setExpanded] = useState(false)
     const [guestModalOpen, setGuestModalOpen] = useState(false)
     const [modelNote, setModelNote] = useState('')
+    const [selected, setSelected] = useState<WhifActorId>('main')
+    const [library, setLibrary] = useState<LibraryItem[]>([])
 
     const roomId = String(chatId ?? 'default-chat')
     const room = useWhifStore((s) => s.rooms[roomId])
@@ -776,6 +1425,9 @@ export default function WhifSceneHeader() {
     const adjustStatus = useWhifStore((s) => s.adjustStatus)
     const undoStatus = useWhifStore((s) => s.undoStatus)
     const resetStatus = useWhifStore((s) => s.resetStatus)
+    const setTone = useWhifStore((s) => s.setTone)
+    const setDialoguePct = useWhifStore((s) => s.setDialoguePct)
+    const setChoicesEnabled = useWhifStore((s) => s.setChoicesEnabled)
     const runSceneAutoTune = useWhifStore((s) => s.runSceneAutoTune)
 
     // ตั้งค่าโมเดลในเครื่องตามแรมให้อัตโนมัติ (ครั้งเดียว และเฉพาะเมื่อยังไม่เคยแก้ค่า)
@@ -795,11 +1447,57 @@ export default function WhifSceneHeader() {
         }
     }, [chatId, characterId, characterName, ensureRoom, runSceneAutoTune])
 
+    // เปิดหน้าเลือกผู้ร่วมฉาก -> โหลดรายชื่อตัวละครในคลัง (ไม่รวมตัวหลักของแชทนี้)
+    useEffect(() => {
+        if (!guestModalOpen) return
+        let cancelled = false
+        Characters.db.query
+            .cardList()
+            .then((list) => {
+                if (cancelled) return
+                setLibrary(
+                    list
+                        .filter((c) => c.id !== characterId)
+                        .map((c) => ({ id: c.id, name: c.name }))
+                        .sort((a, b) => a.name.localeCompare(b.name))
+                )
+            })
+            .catch(() => {
+                if (!cancelled) setLibrary([])
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [guestModalOpen, characterId])
+
+    const guests = useMemo(() => room?.guests ?? [], [room?.guests])
+
+    // ถ้าผู้ร่วมฉากที่เลือกอยู่ถูกเอาออก ให้กลับไปที่ตัวหลัก
+    useEffect(() => {
+        if (selected !== 'main' && !guests.some((g) => g.id === selected)) setSelected('main')
+    }, [guests, selected])
+
     if (chatId === undefined) return null
 
-    const values = room?.values ?? defaultStatusMap()
-    const guests = room?.guests ?? []
-    const canUndo = (room?.history?.length ?? 0) > 0
+    const activeGuest = selected === 'main' ? undefined : guests.find((g) => g.id === selected)
+    const values = activeGuest ? activeGuest.values : (room?.values ?? defaultStatusMap())
+    const history = activeGuest ? activeGuest.history : (room?.history ?? [])
+    const canUndo = history.length > 0
+    const who: WhifActorId = activeGuest ? activeGuest.id : 'main'
+    const tone = room?.tone ?? 'auto'
+    const dialoguePct = room?.dialoguePct ?? 70
+    const choicesEnabled = room?.choicesEnabled !== false
+
+    const toggleSeed = (seed: WhifGuestSeed) => toggleGuest(chatId, seed)
+
+    const toggleLibrary = async (item: LibraryItem) => {
+        const id = 'lib_' + item.id
+        if (guests.some((g) => g.id === id)) {
+            toggleGuest(chatId, { id, name: item.name, roleHint: '', traits: [] })
+            return
+        }
+        toggleGuest(chatId, await buildLibrarySeed(item.id, item.name))
+    }
 
     return (
         <View pointerEvents="box-none" style={{ position: 'absolute', top: 6, left: 8, right: 8, zIndex: 60 }}>
@@ -834,76 +1532,120 @@ export default function WhifSceneHeader() {
             </View>
 
             {expanded && (
-                <View style={{ ...card, marginTop: 6, padding: 10, gap: 6 }}>
-                    {WHIF_STATUS_KEYS.map((key: WhifStatusKey) => {
-                        const val = clamp100(values[key] ?? 0)
-                        return (
-                            <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                                <Text style={{ color: '#e2e8f0', fontSize: 11, width: 104 }}>
-                                    {WHIF_STATUS_TH[key] + ' ' + val + ' (' + levelLabelTh(val) + ')'}
-                                </Text>
-                                <View
-                                    style={{
-                                        flex: 1,
-                                        height: 7,
-                                        borderRadius: 4,
-                                        backgroundColor: '#1e293b',
-                                        overflow: 'hidden',
-                                        flexDirection: 'row',
-                                    }}>
-                                    <View style={{ flex: Math.max(0.001, val), backgroundColor: '#6366f1' }} />
-                                    <View style={{ flex: Math.max(0.001, 100 - val) }} />
-                                </View>
-                                <Pressable
-                                    onPress={() => adjustStatus(chatId, key, -STEP, characterId)}
-                                    hitSlop={6}
-                                    style={stepBtn('#7f1d1d')}>
-                                    <Text style={{ color: '#fecaca', fontSize: 13, fontWeight: '700' }}>-</Text>
+                <View style={{ ...card, marginTop: 6, padding: 10, gap: 8, maxHeight: 520 }}>
+                    <ScrollView contentContainerStyle={{ gap: 8 }} nestedScrollEnabled>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                            <Pressable onPress={() => setSelected('main')} style={chip(selected === 'main')}>
+                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>{characterName}</Text>
+                            </Pressable>
+                            {guests.map((g) => (
+                                <Pressable key={g.id} onPress={() => setSelected(g.id)} style={chip(selected === g.id)}>
+                                    <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>{g.name}</Text>
                                 </Pressable>
-                                <Pressable
-                                    onPress={() => adjustStatus(chatId, key, STEP, characterId)}
-                                    hitSlop={6}
-                                    style={stepBtn('#14532d')}>
-                                    <Text style={{ color: '#bbf7d0', fontSize: 13, fontWeight: '700' }}>+</Text>
-                                </Pressable>
-                            </View>
-                        )
-                    })}
+                            ))}
+                        </ScrollView>
 
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                        {WHIF_STATUS_KEYS.map((key: WhifStatusKey) => {
+                            const val = clamp100(values[key] ?? 0)
+                            return (
+                                <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                                    <Text style={{ color: '#e2e8f0', fontSize: 11, width: 104 }}>
+                                        {WHIF_STATUS_TH[key] + ' ' + val + ' (' + levelLabelTh(val) + ')'}
+                                    </Text>
+                                    <View
+                                        style={{
+                                            flex: 1,
+                                            height: 7,
+                                            borderRadius: 4,
+                                            backgroundColor: '#1e293b',
+                                            overflow: 'hidden',
+                                            flexDirection: 'row',
+                                        }}>
+                                        <View style={{ flex: Math.max(0.001, val), backgroundColor: WHIF_STATUS_COLOR[key] }} />
+                                        <View style={{ flex: Math.max(0.001, 100 - val) }} />
+                                    </View>
+                                    <Pressable
+                                        onPress={() => adjustStatus(chatId, who, key, -STEP, characterId)}
+                                        hitSlop={6}
+                                        style={stepBtn('#7f1d1d')}>
+                                        <Text style={{ color: '#fecaca', fontSize: 13, fontWeight: '700' }}>-</Text>
+                                    </Pressable>
+                                    <Pressable
+                                        onPress={() => adjustStatus(chatId, who, key, STEP, characterId)}
+                                        hitSlop={6}
+                                        style={stepBtn('#14532d')}>
+                                        <Text style={{ color: '#bbf7d0', fontSize: 13, fontWeight: '700' }}>+</Text>
+                                    </Pressable>
+                                </View>
+                            )
+                        })}
+
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
+                            <Pressable
+                                onPress={() => undoStatus(chatId, who)}
+                                disabled={!canUndo}
+                                style={{ ...actionBtn('#1e293b', '#475569'), opacity: canUndo ? 1 : 0.4 }}>
+                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>ย้อนกลับ</Text>
+                            </Pressable>
+                            <Pressable
+                                onPress={() => resetStatus(chatId, who, characterId)}
+                                style={actionBtn('#1e293b', '#475569')}>
+                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>รีเซ็ตค่า</Text>
+                            </Pressable>
+                            <Pressable
+                                onPress={() => setAutoTuneEnabled(!autoTuneEnabled)}
+                                style={actionBtn(autoTuneEnabled ? '#065f46' : '#334155', autoTuneEnabled ? '#34d399' : '#475569')}>
+                                <Text style={{ color: '#ecfdf5', fontSize: 11, fontWeight: '700' }}>
+                                    {autoTuneEnabled ? 'Auto-Tune: เปิด' : 'Auto-Tune: ปิด'}
+                                </Text>
+                            </Pressable>
+                        </View>
+
+                        <Text style={{ color: '#94a3b8', fontSize: 11, fontWeight: '700', marginTop: 4 }}>
+                            แนวเรื่อง (โทน)
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {WHIF_TONES.map((t) => (
+                                <Pressable key={t.id} onPress={() => setTone(chatId, t.id)} style={chip(tone === t.id)}>
+                                    <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>{t.label}</Text>
+                                </Pressable>
+                            ))}
+                        </View>
+
+                        <Text style={{ color: '#94a3b8', fontSize: 11, fontWeight: '700' }}>สัดส่วนบทพูด / คำบรรยาย</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {WHIF_DIALOGUE_STEPS.map((pct) => (
+                                <Pressable key={pct} onPress={() => setDialoguePct(chatId, pct)} style={chip(dialoguePct === pct)}>
+                                    <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>
+                                        {pct + ' / ' + (100 - pct)}
+                                    </Text>
+                                </Pressable>
+                            ))}
+                        </View>
+
                         <Pressable
-                            onPress={() => undoStatus(chatId)}
-                            disabled={!canUndo}
-                            style={{ ...actionBtn('#1e293b', '#475569'), opacity: canUndo ? 1 : 0.4 }}>
-                            <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>ย้อนกลับ</Text>
-                        </Pressable>
-                        <Pressable
-                            onPress={() => resetStatus(chatId, characterId)}
-                            style={actionBtn('#1e293b', '#475569')}>
-                            <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>รีเซ็ตค่า</Text>
-                        </Pressable>
-                        <Pressable
-                            onPress={() => setAutoTuneEnabled(!autoTuneEnabled)}
-                            style={actionBtn(autoTuneEnabled ? '#065f46' : '#334155', autoTuneEnabled ? '#34d399' : '#475569')}>
-                            <Text style={{ color: '#ecfdf5', fontSize: 11, fontWeight: '700' }}>
-                                {autoTuneEnabled ? 'Auto-Tune: เปิด' : 'Auto-Tune: ปิด'}
+                            onPress={() => setChoicesEnabled(chatId, !choicesEnabled)}
+                            style={actionBtn(choicesEnabled ? '#312e81' : '#334155', choicesEnabled ? '#818cf8' : '#475569')}>
+                            <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>
+                                {choicesEnabled ? 'ปุ่มตัวเลือกต่อเรื่อง: เปิด' : 'ปุ่มตัวเลือกต่อเรื่อง: ปิด'}
                             </Text>
                         </Pressable>
-                    </View>
-                    <Pressable
-                        onPress={() => {
-                            const r = applyWhifModelSetup(true)
-                            setModelNote('ตั้งค่าโมเดลแล้ว: ' + r.summary + ' (มีผลตอนโหลดโมเดลครั้งถัดไป)')
-                        }}
-                        style={actionBtn('#1e293b', '#475569')}>
-                        <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>
-                            ตั้งค่าโมเดลตามเครื่องนี้ (Ctx / Threads / Batch)
+
+                        <Pressable
+                            onPress={() => {
+                                const r = applyWhifModelSetup(true)
+                                setModelNote('ตั้งค่าโมเดลแล้ว: ' + r.summary + ' (มีผลตอนโหลดโมเดลครั้งถัดไป)')
+                            }}
+                            style={actionBtn('#1e293b', '#475569')}>
+                            <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>
+                                ตั้งค่าโมเดลตามเครื่องนี้ (Ctx / Threads / Batch)
+                            </Text>
+                        </Pressable>
+                        {modelNote !== '' && <Text style={{ color: '#6ee7b7', fontSize: 10 }}>{modelNote}</Text>}
+                        <Text style={{ color: '#64748b', fontSize: 10 }}>
+                            Auto-Tune ปรับ temp/top-p/rep/ความยาวตอบ ตามจำนวนตัวละคร และลดความยาว context ไม่ให้เกินแรมเครื่อง (ปิดเพื่อใช้ค่า sampler ของคุณล้วนๆ)
                         </Text>
-                    </Pressable>
-                    {modelNote !== '' && <Text style={{ color: '#6ee7b7', fontSize: 10 }}>{modelNote}</Text>}
-                    <Text style={{ color: '#64748b', fontSize: 10 }}>
-                        Auto-Tune ปรับ temp/top-p/rep/ความยาวตอบ ตามจำนวนตัวละคร และลดความยาว context ไม่ให้เกินแรมเครื่อง (ปิดเพื่อใช้ค่า sampler ของคุณล้วนๆ)
-                    </Text>
+                    </ScrollView>
                 </View>
             )}
 
@@ -926,43 +1668,35 @@ export default function WhifSceneHeader() {
                             ดึงตัวละครเข้ามามีส่วนร่วมในฉาก
                         </Text>
                         <Text style={{ color: '#94a3b8', fontSize: 12 }}>{tune.summary}</Text>
-                        <ScrollView style={{ maxHeight: 260 }} contentContainerStyle={{ gap: 8 }}>
-                            {WHIF_GUEST_PRESETS.map((guest) => {
-                                const active = guests.some((g) => g.id === guest.id)
+                        <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 8 }}>
+                            <Text style={{ color: '#94a3b8', fontSize: 11, fontWeight: '700' }}>จากคลังตัวละครของคุณ</Text>
+                            {library.length === 0 && (
+                                <Text style={{ color: '#64748b', fontSize: 11 }}>ยังไม่มีตัวละครอื่นในคลัง</Text>
+                            )}
+                            {library.map((item) => {
+                                const active = guests.some((g) => g.id === 'lib_' + item.id)
                                 return (
-                                    <Pressable
-                                        key={guest.id}
-                                        onPress={() => toggleGuest(chatId, guest)}
-                                        style={{
-                                            padding: 11,
-                                            borderRadius: 11,
-                                            backgroundColor: active ? '#312e81' : '#1e293b',
-                                            borderWidth: 1,
-                                            borderColor: active ? '#818cf8' : '#334155',
-                                            flexDirection: 'row',
-                                            justifyContent: 'space-between',
-                                            alignItems: 'center',
-                                            gap: 8,
-                                        }}>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={{ color: '#f8fafc', fontSize: 13, fontWeight: '700' }}>
-                                                {guest.name}
-                                            </Text>
-                                            <Text style={{ color: '#cbd5e1', fontSize: 11 }}>
-                                                {guest.roleHint + ' • ' + guest.traits.join(', ')}
-                                            </Text>
-                                        </View>
-                                        <Text
-                                            style={{
-                                                color: active ? '#c7d2fe' : '#94a3b8',
-                                                fontSize: 11,
-                                                fontWeight: '700',
-                                            }}>
-                                            {active ? 'อยู่ในฉาก ✓' : '+ ดึงเข้า'}
-                                        </Text>
-                                    </Pressable>
+                                    <GuestRow
+                                        key={'lib_' + item.id}
+                                        title={item.name}
+                                        subtitle="ตัวละครจากคลังของคุณ"
+                                        active={active}
+                                        onPress={() => void toggleLibrary(item)}
+                                    />
                                 )
                             })}
+                            <Text style={{ color: '#94a3b8', fontSize: 11, fontWeight: '700', marginTop: 4 }}>
+                                ตัวละครสำเร็จรูป
+                            </Text>
+                            {WHIF_GUEST_PRESETS.map((guest) => (
+                                <GuestRow
+                                    key={guest.id}
+                                    title={guest.name}
+                                    subtitle={guest.roleHint + ' • ' + guest.traits.join(', ')}
+                                    active={guests.some((g) => g.id === guest.id)}
+                                    onPress={() => toggleSeed(guest)}
+                                />
+                            ))}
                         </ScrollView>
                         <Pressable
                             onPress={() => setGuestModalOpen(false)}
@@ -976,26 +1710,100 @@ export default function WhifSceneHeader() {
     )
 }
 
-const stepBtn = (bg: string) =>
-    ({
-        width: 26,
-        height: 22,
-        borderRadius: 6,
-        backgroundColor: bg,
-        alignItems: 'center',
-        justifyContent: 'center',
-    }) as const
+function GuestRow(props: { title: string; subtitle: string; active: boolean; onPress: () => void }) {
+    const { title, subtitle, active, onPress } = props
+    return (
+        <Pressable
+            onPress={onPress}
+            style={{
+                padding: 11,
+                borderRadius: 11,
+                backgroundColor: active ? '#312e81' : '#1e293b',
+                borderWidth: 1,
+                borderColor: active ? '#818cf8' : '#334155',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+            }}>
+            <View style={{ flex: 1 }}>
+                <Text style={{ color: '#f8fafc', fontSize: 13, fontWeight: '700' }}>{title}</Text>
+                <Text style={{ color: '#cbd5e1', fontSize: 11 }} numberOfLines={2}>
+                    {subtitle}
+                </Text>
+            </View>
+            <Text style={{ color: active ? '#c7d2fe' : '#94a3b8', fontSize: 11, fontWeight: '700' }}>
+                {active ? 'อยู่ในฉาก ✓' : '+ ดึงเข้า'}
+            </Text>
+        </Pressable>
+    )
+}
+`)
 
-const actionBtn = (bg: string, border: string) =>
-    ({
-        flex: 1,
-        paddingVertical: 7,
-        borderRadius: 9,
-        backgroundColor: bg,
-        borderWidth: 1,
-        borderColor: border,
-        alignItems: 'center',
-    }) as const
+writeFile('lib/whif/WhifChoices.tsx', `import { Pressable, Text, View } from 'react-native'
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
+import Animated, { useAnimatedStyle } from 'react-native-reanimated'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+
+import { useChatGenerating } from '@lib/engine/generation/hooks'
+import { submitMessage } from '@lib/engine/Inference'
+import { useChatControlLayoutState } from '@lib/state/components/ChatControls'
+import { useChatState } from '@lib/state/chat/state'
+
+import { useWhifStore } from './store'
+
+/** ปุ่มตัวเลือกต่อเรื่องท้ายคำตอบ (กดแล้วส่งเป็นข้อความของผู้ใช้ทันที) */
+export default function WhifChoices() {
+    const chatId = useChatState((s) => s.id)
+    const roomId = String(chatId ?? 'default-chat')
+    const choices = useWhifStore((s) => s.rooms[roomId]?.choices)
+    const enabled = useWhifStore((s) => s.rooms[roomId]?.choicesEnabled !== false)
+    const clearChoices = useWhifStore((s) => s.clearChoices)
+    const inputHeight = useChatControlLayoutState((s) => s.inputHeight)
+    const generating = useChatGenerating(typeof chatId === 'number' ? chatId : undefined)
+    const insets = useSafeAreaInsets()
+    const { height } = useReanimatedKeyboardAnimation()
+
+    // ลอยอยู่เหนือช่องพิมพ์เสมอ ขยับตามคีย์บอร์ดเหมือนหน้าแชท
+    const animatedStyle = useAnimatedStyle(() => {
+        const keyboard = Math.max(0, -height.value)
+        return { bottom: Math.max(insets.bottom, keyboard) + 4 + inputHeight + 8 }
+    })
+
+    if (typeof chatId !== 'number' || !enabled || generating || !choices || choices.length === 0) return null
+
+    const pick = (text: string) => {
+        clearChoices(chatId)
+        void submitMessage(chatId, { text })
+    }
+
+    return (
+        <Animated.View pointerEvents="box-none" style={[{ position: 'absolute', left: 10, right: 10, zIndex: 50 }, animatedStyle]}>
+            <View style={{ gap: 6 }}>
+                {choices.map((text, i) => (
+                    <Pressable
+                        key={i + text}
+                        onPress={() => pick(text)}
+                        style={{
+                            backgroundColor: 'rgba(30, 27, 75, 0.94)',
+                            borderWidth: 1,
+                            borderColor: '#818cf8',
+                            borderRadius: 12,
+                            paddingHorizontal: 12,
+                            paddingVertical: 9,
+                        }}>
+                        <Text style={{ color: '#e0e7ff', fontSize: 13 }} numberOfLines={3}>
+                            {text}
+                        </Text>
+                    </Pressable>
+                ))}
+                <Pressable onPress={() => clearChoices(chatId)} style={{ alignSelf: 'flex-end', paddingVertical: 2, paddingHorizontal: 6 }}>
+                    <Text style={{ color: '#94a3b8', fontSize: 11 }}>ซ่อนตัวเลือก ✕</Text>
+                </Pressable>
+            </View>
+        </Animated.View>
+    )
+}
 `)
 
 writeFile('lib/whif/WhifTraitCard.tsx', `import { useState } from 'react'
@@ -1004,6 +1812,7 @@ import { Pressable, Text, View } from 'react-native'
 import type { CharacterCard } from '@lib/state/characters'
 
 import { useWhifStore } from './store'
+import { WHIF_TRAIT_COUNT } from './traits'
 
 const TRAIT_MARKER = /\\n?\\[นิสัยเริ่มต้น:[^\\]]*\\]/g
 
@@ -1021,7 +1830,7 @@ export default function WhifTraitCard({ characterId, card, onChange }: Props) {
 
     const handleRandomize = () => {
         const profile = randomizePersona(safeId, card?.name || 'ตัวละคร', includeNsfw)
-        const line = '[นิสัยเริ่มต้น: ' + profile.traits.join(', ') + ' (อายุ ' + profile.age + '+, ปฏิเสธได้)]'
+        const line = '[นิสัยเริ่มต้น: ' + profile.traits.join(', ') + ' (' + profile.ageText + ' เป็นผู้ใหญ่, ปฏิเสธได้)]'
         const baseDesc = String(card?.description ?? '').replace(TRAIT_MARKER, '').trimEnd()
         onChange({ ...card, description: baseDesc ? baseDesc + '\\n' + line : line })
     }
@@ -1065,8 +1874,8 @@ export default function WhifTraitCard({ characterId, card, onChange }: Props) {
 
             <Text style={{ color: '#cbd5e1', fontSize: 12, lineHeight: 17 }}>
                 {persona && persona.traits.length > 0
-                    ? 'นิสัยปัจจุบัน: ' + persona.traits.join(', ') + ' (แนบเข้าท้าย Description แล้ว กด Save เพื่อบันทึก)'
-                    : 'กด "สุ่มนิสัยใหม่" เพื่อกำหนดนิสัยเริ่มต้นและค่าสเตตัสให้ตัวละครนี้'}
+                    ? 'นิสัยปัจจุบัน: ' + persona.traits.join(', ') + ' • ' + persona.ageText + ' (แนบเข้าท้าย Description แล้ว กด Save เพื่อบันทึก)'
+                    : 'กด "สุ่มนิสัยใหม่" เพื่อสุ่มนิสัย อายุ และค่าตั้งต้นให้ตัวละครนี้ (มี ' + WHIF_TRAIT_COUNT + ' แบบ)'}
             </Text>
         </View>
     )
@@ -1077,12 +1886,14 @@ writeFile('app/chat.tsx', `import { View } from 'react-native'
 
 import ChatScreen from '@screens/ChatScreen'
 
+import WhifChoices from '@lib/whif/WhifChoices'
 import WhifSceneHeader from '@lib/whif/WhifSceneHeader'
 
 export default function ChatRoute() {
     return (
         <View style={{ flex: 1 }}>
             <ChatScreen />
+            <WhifChoices />
             <WhifSceneHeader />
         </View>
     )
