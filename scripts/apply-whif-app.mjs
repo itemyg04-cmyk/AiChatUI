@@ -1901,6 +1901,314 @@ export default function ChatRoute() {
 `)
 
 // ---- patch โค้ด ChatterUI ----
+writeFile('lib/whif/autoSampler.ts', `import { and, desc, isNotNull, isNull, notInArray, or } from 'drizzle-orm'
+
+import { db } from '@db/db'
+import { model_data } from '@db/schema'
+import { SamplerConfigData, SamplerID, Samplers } from '@lib/constants/SamplerData'
+import { GGMLType } from '@lib/engine/Local/GGML'
+import { useLocalPreferences } from '@lib/engine/Local/preferences'
+import { useLocalRuntime } from '@lib/engine/Local/state'
+
+import { getWhifDeviceProfile } from './device'
+
+export type AutoSamplerModel = {
+    id: number
+    name: string
+    params: string
+    quantization: string
+    file_size: number
+    context_length: number
+    architecture: string
+}
+
+export type AutoSamplerSource = 'loaded' | 'recent' | 'imported'
+
+export type AutoSamplerValues = Partial<Record<SamplerID, number>>
+
+export type AutoSamplerResult = {
+    values: AutoSamplerValues
+    summary: string
+    notes: string[]
+    modelName: string
+    source: AutoSamplerSource
+}
+
+const MODEL_FILTER = () =>
+    and(
+        notInArray(model_data.architecture, ['clip', 'llava']),
+        or(isNull(model_data.model_type), notInArray(model_data.model_type, ['projector', 'mtp_head']))
+    )
+
+/** หาโมเดลที่ใช้อยู่ตอนนี้ -> ที่โหลดล่าสุด -> ที่ import เข้ามาล่าสุด */
+export async function resolveAutoSamplerModel(): Promise<
+    { model: AutoSamplerModel; source: AutoSamplerSource } | undefined
+> {
+    const loaded = useLocalRuntime.getState().session?.model
+    if (loaded) return { model: loaded, source: 'loaded' }
+
+    const recent = await db.query.model_data.findFirst({
+        where: and(isNotNull(model_data.last_loaded_at), MODEL_FILTER()),
+        orderBy: [desc(model_data.last_loaded_at), desc(model_data.id)],
+    })
+    if (recent) return { model: recent, source: 'recent' }
+
+    const imported = await db.query.model_data.findFirst({
+        where: MODEL_FILTER(),
+        orderBy: [desc(model_data.create_date), desc(model_data.id)],
+    })
+    if (imported) return { model: imported, source: 'imported' }
+    return undefined
+}
+
+// ค่า bits-per-weight โดยประมาณของแต่ละ quantization (ใช้ประเมินว่าโมเดลถูกบีบมากแค่ไหน)
+function bitsPerWeight(quantization: string): number | undefined {
+    const q = parseInt(quantization)
+    switch (q) {
+        case GGMLType.LLAMA_FTYPE_ALL_F32:
+            return 32
+        case GGMLType.LLAMA_FTYPE_MOSTLY_F16:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_BF16:
+            return 16
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q8_0:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_F8_E4M3:
+            return 8.5
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q6_K:
+            return 6.6
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q5_0:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q5_1:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q5_K_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q5_K_M:
+            return 5.5
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q4_0:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q4_1:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q4_K_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q4_K_M:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ4_NL:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ4_XS:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_MXFP4_MOE:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_NVFP4:
+            return 4.6
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q3_K_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q3_K_M:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q3_K_L:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ3_XS:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ3_XXS:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ3_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ3_M:
+            return 3.4
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q2_K:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q2_K_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q2_0:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ2_XXS:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ2_XS:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ2_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ2_M:
+            return 2.6
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ1_S:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_IQ1_M:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_TQ1_0:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_TQ2_0:
+        case GGMLType.LLAMA_FTYPE_MOSTLY_Q1_0:
+            return 1.8
+        default:
+            return undefined
+    }
+}
+
+/** อ่านขนาดโมเดล (หน่วยพันล้านพารามิเตอร์) จาก params / ชื่อไฟล์ / ขนาดไฟล์ */
+export function estimateParamsB(
+    model: Pick<AutoSamplerModel, 'params' | 'name' | 'file_size'>,
+    bpw: number
+): number | undefined {
+    for (const text of [model.params, model.name]) {
+        if (!text) continue
+        const moe = text.match(/(\\d+)\\s*x\\s*(\\d+(?:\\.\\d+)?)\\s*b(?![a-z])/i)
+        if (moe) return Math.min(70, Number(moe[1]) * Number(moe[2]) * 0.5)
+        const b = text.match(/(\\d+(?:\\.\\d+)?)\\s*b(?![a-z])/i)
+        if (b && Number(b[1]) > 0) return Number(b[1])
+        const m = text.match(/(\\d+(?:\\.\\d+)?)\\s*m(?![a-z])/i)
+        if (m && Number(m[1]) > 0) return Number(m[1]) / 1000
+    }
+    if (model.file_size > 0) return (model.file_size * 8) / (bpw * 1e9)
+    return undefined
+}
+
+const round = (n: number, step: number) => Math.round(n / step) * step
+
+function clampSampler(id: SamplerID, value: number): number {
+    const def = Samplers[id]?.values
+    if (!def || (def.type !== 'float' && def.type !== 'integer')) return value
+    let v = Math.min(def.max, Math.max(def.min, value))
+    if (def.type === 'integer') v = Math.round(v)
+    else v = Math.round(v * 100) / 100
+    return v
+}
+
+export type AutoSamplerInput = {
+    model: AutoSamplerModel
+    ramMb?: number
+    /** context ที่ตั้งไว้สำหรับโหลดโมเดลในเครื่อง */
+    configuredContext?: number
+}
+
+export function computeAutoSampler(input: AutoSamplerInput): Omit<AutoSamplerResult, 'source'> {
+    const { model, ramMb } = input
+    const notes: string[] = []
+
+    const bpwKnown = bitsPerWeight(model.quantization)
+    const bpw = bpwKnown ?? 4.8
+    const paramsB = estimateParamsB(model, bpw) ?? 7
+    const fileMb = model.file_size > 0 ? model.file_size / 1048576 : (paramsB * 1000 * bpw) / 8
+    const heaviness = ramMb ? fileMb / ramMb : undefined
+
+    // --- ค่าฐานตามขนาดโมเดล: โมเดลเล็กหลุดประเด็น/วนซ้ำง่าย ต้องคุมให้แน่นขึ้น ---
+    let temp: number, topP: number, topK: number, minP: number, rep: number, dry: number
+    let tier: string
+    if (paramsB < 2.5) {
+        tier = 'เล็กมาก'
+        temp = 0.65; topP = 0.9; topK = 40; minP = 0.06; rep = 1.1; dry = 0.8
+    } else if (paramsB < 5.5) {
+        tier = 'เล็ก'
+        temp = 0.72; topP = 0.92; topK = 40; minP = 0.05; rep = 1.08; dry = 0.8
+    } else if (paramsB < 10.5) {
+        tier = 'กลาง'
+        temp = 0.8; topP = 0.95; topK = 40; minP = 0.04; rep = 1.05; dry = 0.6
+    } else if (paramsB < 30) {
+        tier = 'ใหญ่'
+        temp = 0.85; topP = 0.95; topK = 50; minP = 0.03; rep = 1.03; dry = 0.3
+    } else {
+        tier = 'ใหญ่มาก'
+        temp = 0.9; topP = 0.96; topK = 60; minP = 0.02; rep = 1.02; dry = 0
+    }
+
+    // --- quant ต่ำ = ความแม่นยำลด ต้องกดความสุ่มลง ---
+    if (bpw < 3.0) {
+        temp -= 0.12; minP += 0.03; rep += 0.02
+        notes.push('quant ต่ำมาก (≈' + bpw.toFixed(1) + ' bit) จึงลด temperature และเพิ่ม min-p เพื่อลดคำเพี้ยน')
+    } else if (bpw < 4.0) {
+        temp -= 0.06; minP += 0.015
+        notes.push('quant ค่อนข้างต่ำ (≈' + bpw.toFixed(1) + ' bit) ปรับให้สุ่มน้อยลงเล็กน้อย')
+    } else if (bpw >= 8) {
+        temp += 0.03
+    }
+
+    // --- ความยาวคำตอบตามแรมและความหนักของโมเดลเทียบกับเครื่อง ---
+    let genamt = !ramMb ? 256 : ramMb < 6000 ? 256 : ramMb < 8000 ? 320 : ramMb < 12000 ? 384 : 512
+    if (heaviness !== undefined) {
+        if (heaviness > 0.6) {
+            genamt *= 0.5
+            notes.push('โมเดลกินแรมมาก (≈' + Math.round(heaviness * 100) + '% ของแรมเครื่อง) จึงจำกัดความยาวคำตอบ อาจช้า/แอปโดนปิดได้ แนะนำ quant ที่เล็กลง')
+        } else if (heaviness > 0.4) {
+            genamt *= 0.75
+        }
+    }
+    const ctx = Math.min(
+        input.configuredContext && input.configuredContext > 0 ? input.configuredContext : 4096,
+        model.context_length > 0 ? model.context_length : 4096
+    )
+    genamt = Math.max(64, Math.min(round(genamt, 32), Math.floor(ctx / 4)))
+
+    const penaltyRange = Math.max(64, Math.min(256, round(ctx / 16, 32)))
+
+    const values: AutoSamplerValues = {
+        [SamplerID.TEMPERATURE]: clampSampler(SamplerID.TEMPERATURE, temp),
+        [SamplerID.TOP_P]: clampSampler(SamplerID.TOP_P, topP),
+        [SamplerID.TOP_K]: clampSampler(SamplerID.TOP_K, topK),
+        [SamplerID.MIN_P]: clampSampler(SamplerID.MIN_P, minP),
+        [SamplerID.TYPICAL]: 1,
+        [SamplerID.REPETITION_PENALTY]: clampSampler(SamplerID.REPETITION_PENALTY, rep),
+        [SamplerID.REPETITION_PENALTY_RANGE]: clampSampler(SamplerID.REPETITION_PENALTY_RANGE, penaltyRange),
+        [SamplerID.FREQUENCY_PENALTY]: 0,
+        [SamplerID.PRESENCE_PENALTY]: 0,
+        [SamplerID.MIROSTAT_MODE]: 0,
+        [SamplerID.XTC_PROBABILITY]: 0,
+        [SamplerID.DRY_MULTIPLIER]: clampSampler(SamplerID.DRY_MULTIPLIER, dry),
+        [SamplerID.DRY_BASE]: 1.75,
+        [SamplerID.DRY_ALLOWED_LENGTH]: 2,
+        [SamplerID.GENERATED_LENGTH]: clampSampler(SamplerID.GENERATED_LENGTH, genamt),
+    }
+
+    const ramText = ramMb ? Math.round(ramMb / 1024) + 'GB' : 'ไม่ทราบแรม'
+    const summary =
+        model.name +
+        ' • ' +
+        paramsB.toFixed(paramsB < 10 ? 1 : 0) +
+        'B (' +
+        tier +
+        ')' +
+        (bpwKnown ? ' • ≈' + bpwKnown.toFixed(1) + ' bit' : '') +
+        ' • แรม ' +
+        ramText +
+        ' • Temp ' +
+        values[SamplerID.TEMPERATURE] +
+        ' • Min-P ' +
+        values[SamplerID.MIN_P] +
+        ' • Rep ' +
+        values[SamplerID.REPETITION_PENALTY] +
+        ' • Tokens ' +
+        values[SamplerID.GENERATED_LENGTH]
+
+    return { values, summary, notes, modelName: model.name }
+}
+
+/** คำนวณค่าแนะนำจากโมเดลที่ใช้งาน/นำเข้าอยู่ ณ ตอนนี้ + แรมของเครื่อง */
+export async function buildAutoSampler(): Promise<AutoSamplerResult | undefined> {
+    const resolved = await resolveAutoSamplerModel()
+    if (!resolved) return undefined
+    const dev = getWhifDeviceProfile()
+    const session = useLocalRuntime.getState().session
+    const configuredContext =
+        session?.config.context_length ?? useLocalPreferences.getState().config.context_length
+    const result = computeAutoSampler({
+        model: resolved.model,
+        ramMb: dev.ramMb,
+        configuredContext,
+    })
+    return { ...result, source: resolved.source }
+}
+
+export function mergeAutoSampler(
+    data: SamplerConfigData,
+    values: AutoSamplerValues
+): SamplerConfigData {
+    return { ...data, ...values } as SamplerConfigData
+}
+`)
+
+patchFile('screens/SamplerManagerScreen/index.tsx', [
+    {
+        label: "import autoSampler",
+        from: "import { saveStringToDownload } from '@lib/utils/File'\n",
+        to: "import { saveStringToDownload } from '@lib/utils/File'\nimport { buildAutoSampler, mergeAutoSampler } from '@lib/whif/autoSampler'\n",
+        guard: "from '@lib/whif/autoSampler'",
+    },
+    {
+        label: "import ThemedButton",
+        from: "import DropdownSheet from '@components/input/DropdownSheet'\n",
+        to: "import ThemedButton from '@components/buttons/ThemedButton'\nimport DropdownSheet from '@components/input/DropdownSheet'\n",
+        guard: "import ThemedButton from '@components/buttons/ThemedButton'",
+    },
+    {
+        label: "ฟังก์ชัน auto sampler",
+        from: "    const samplerList = getSamplerList()\n",
+        to: "    const handleAutoSampler = async () => {\n        if (appMode !== 'local') {\n            Logger.errorToast(\n                t('sampler.autoTune.localOnly', {\n                    defaultValue: 'ตั้งค่าอัตโนมัติใช้ได้เฉพาะโหมดโมเดลในเครื่อง (Local)',\n                })\n            )\n            return\n        }\n        try {\n            const result = await buildAutoSampler()\n            if (!result) {\n                Logger.errorToast(\n                    t('sampler.autoTune.noModel', {\n                        defaultValue: 'ยังไม่มีโมเดลในเครื่อง กรุณา import โมเดลก่อน',\n                    })\n                )\n                return\n            }\n            const sourceText =\n                result.source === 'loaded'\n                    ? 'โมเดลที่กำลังใช้งาน'\n                    : result.source === 'recent'\n                      ? 'โมเดลที่โหลดล่าสุด'\n                      : 'โมเดลที่ import ล่าสุด'\n            Alert.alert({\n                title: t('sampler.autoTune.title', { defaultValue: 'ตั้งค่า Sampler อัตโนมัติ' }),\n                description:\n                    'อ้างอิงจาก' +\n                    sourceText +\n                    '\\n' +\n                    result.summary +\n                    (result.notes.length > 0 ? '\\n\\n' + result.notes.join('\\n') : '') +\n                    '\\n\\nค่าที่ตั้งไว้ในพรีเซ็ตนี้ (Temp, Top-P/K, Min-P, Repetition, DRY, ความยาวคำตอบ) จะถูกแทนที่',\n                buttons: [\n                    { label: t('common.actions.cancel') },\n                    {\n                        label: t('sampler.autoTune.apply', { defaultValue: 'ใช้ค่านี้' }),\n                        onPress: () => {\n                            updateCurrentConfig({\n                                ...currentConfig,\n                                data: mergeAutoSampler(currentConfig.data, result.values),\n                            })\n                            Logger.infoToast(\n                                t('sampler.autoTune.done', {\n                                    defaultValue: 'ตั้งค่า Sampler อัตโนมัติแล้ว',\n                                })\n                            )\n                        },\n                    },\n                ],\n            })\n        } catch (error) {\n            Logger.errorToast(\n                t('sampler.autoTune.failed', { defaultValue: 'ตั้งค่าอัตโนมัติไม่สำเร็จ' }),\n                error\n            )\n        }\n    }\n\n    const samplerList = getSamplerList()\n",
+        guard: "const handleAutoSampler",
+    },
+    {
+        label: "เมนู auto sampler",
+        from: "                <ContextMenu.Button\n                    label={t('sampler.export')}",
+        to: "                <ContextMenu.Button\n                    label={t('sampler.autoTune.title', { defaultValue: 'ตั้งค่า Sampler อัตโนมัติ' })}\n                    icon=\"thunderbolt\"\n                    onPress={() => {\n                        handleAutoSampler()\n                    }}\n                />\n                <ContextMenu.Button\n                    label={t('sampler.export')}",
+        guard: "icon=\"thunderbolt\"",
+    },
+    {
+        label: "ปุ่ม auto sampler บนหน้า",
+        from: "            {samplerList.length !== 0 && currentConfig && (\n",
+        to: "            {appMode === 'local' && (\n                <View style={{ marginHorizontal: spacing.xl, marginBottom: spacing.m }}>\n                    <ThemedButton\n                        label={t('sampler.autoTune.button', {\n                            defaultValue: 'ตั้งค่าอัตโนมัติตามโมเดลและเครื่อง',\n                        })}\n                        onPress={handleAutoSampler}\n                    />\n                </View>\n            )}\n            {samplerList.length !== 0 && currentConfig && (\n",
+        guard: "sampler.autoTune.button",
+    },
+])
+
 patchFile('lib/engine/generation/inputs.ts', [
     {
         label: 'import whif',
