@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const upstreamRoot = process.argv[2] || 'upstream'
 
@@ -8,6 +9,14 @@ function writeFile(relPath, text) {
     fs.mkdirSync(path.dirname(absPath), { recursive: true })
     fs.writeFileSync(absPath, text, 'utf8')
     console.log('[OK] Wrote ' + relPath)
+}
+
+// คัดลอกคลังเหตุการณ์/ตัวควบคุมเรื่อง (storyIdeas, ideas*.ts, storyLibrary, storyDirector) จาก scripts/whif-story/
+function copyStoryData() {
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'whif-story')
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts'))
+    if (files.length === 0) throw new Error('ไม่พบไฟล์ใน ' + dir)
+    for (const f of files) writeFile('lib/whif/' + f, fs.readFileSync(path.join(dir, f), 'utf8'))
 }
 
 // แก้ไฟล์ของ ChatterUI: ถ้าหา anchor ไม่เจอ (หรือเจอมากกว่า 1 ที่) ให้ล้มทันที จะได้ไม่ build ผ่านแบบเงียบๆ
@@ -806,6 +815,7 @@ import {
     type TagChange,
 } from './logic'
 import { rollPersona } from './traits'
+import { buildDirectorBlock, onDirectorReply } from './storyDirector'
 import {
     WHIF_DIALOGUE_STEPS,
     type WhifDialoguePct,
@@ -1175,7 +1185,9 @@ export const useWhifStore = create<WhifStore>()(
 
 export function processWhifModelReply(chatId: string | number, rawText: string): string {
     try {
-        return useWhifStore.getState().applyReplyTags(chatId, rawText)
+        const cleaned = useWhifStore.getState().applyReplyTags(chatId, rawText)
+        onDirectorReply(chatId, cleaned, useWhifStore.getState().rooms[String(chatId ?? 'default-chat')]?.values)
+        return cleaned
     } catch {
         return cleanWhifReplyText(String(rawText ?? ''))
     }
@@ -1189,7 +1201,9 @@ export function withWhifScene<T>(chatId: number | string, character: T): T {
         const store = useWhifStore.getState()
         const name = String(c.name ?? 'ตัวละคร')
         store.ensureRoom(chatId, c.id, name)
-        const block = store.buildScenePrompt(chatId, name, c.id)
+        const sceneBlock = store.buildScenePrompt(chatId, name, c.id)
+        const directorBlock = buildDirectorBlock(chatId, name, store.rooms[String(chatId ?? 'default-chat')]?.values)
+        const block = directorBlock ? sceneBlock + '\\n' + directorBlock : sceneBlock
         const desc = typeof c.description === 'string' ? c.description : ''
         return { ...c, description: desc ? desc + '\\n\\n' + block : block } as T
     } catch {
@@ -1316,6 +1330,7 @@ import { useChatState } from '@lib/state/chat/state'
 import { clamp100, defaultStatusMap, levelLabelTh } from './logic'
 import { applyWhifModelSetup } from './modelTune'
 import { useWhifStore, WHIF_GUEST_PRESETS, type WhifActorId } from './store'
+import { useDirectorStore } from './storyDirector'
 import {
     WHIF_DIALOGUE_STEPS,
     WHIF_STATUS_COLOR,
@@ -1429,6 +1444,11 @@ export default function WhifSceneHeader() {
     const setDialoguePct = useWhifStore((s) => s.setDialoguePct)
     const setChoicesEnabled = useWhifStore((s) => s.setChoicesEnabled)
     const runSceneAutoTune = useWhifStore((s) => s.runSceneAutoTune)
+    const directorEnabled = useDirectorStore((s) => s.enabled)
+    const setDirectorEnabled = useDirectorStore((s) => s.setEnabled)
+    const nudgeNow = useDirectorStore((s) => s.nudgeNow)
+    const nsfwOn = useDirectorStore((s) => s.nsfw)
+    const setNsfwOn = useDirectorStore((s) => s.setNsfw)
 
     // ตั้งค่าโมเดลในเครื่องตามแรมให้อัตโนมัติ (ครั้งเดียว และเฉพาะเมื่อยังไม่เคยแก้ค่า)
     useEffect(() => {
@@ -1622,6 +1642,30 @@ export default function WhifSceneHeader() {
                                 </Pressable>
                             ))}
                         </View>
+
+                        <Pressable
+                            onPress={() => setDirectorEnabled(!directorEnabled)}
+                            style={actionBtn(directorEnabled ? '#312e81' : '#334155', directorEnabled ? '#818cf8' : '#475569')}>
+                            <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>
+                                {directorEnabled ? 'ตัวละครริเริ่มเรื่องใหม่เอง: เปิด' : 'ตัวละครริเริ่มเรื่องใหม่เอง: ปิด'}
+                            </Text>
+                        </Pressable>
+                        {directorEnabled && (
+                            <Pressable onPress={() => nudgeNow(chatId, room?.values)} style={actionBtn('#1e293b', '#475569')}>
+                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>
+                                    ให้ชวนเรื่องใหม่ในข้อความถัดไป
+                                </Text>
+                            </Pressable>
+                        )}
+                        {directorEnabled && (
+                            <Pressable
+                                onPress={() => setNsfwOn(!nsfwOn)}
+                                style={actionBtn(nsfwOn ? '#7f1d1d' : '#334155', nsfwOn ? '#f87171' : '#475569')}>
+                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>
+                                    {nsfwOn ? 'เหตุการณ์ 18+ (ผู้ใหญ่ ยินยอมทั้งคู่): เปิด' : 'เหตุการณ์ 18+: ปิด'}
+                                </Text>
+                            </Pressable>
+                        )}
 
                         <Pressable
                             onPress={() => setChoicesEnabled(chatId, !choicesEnabled)}
@@ -1900,7 +1944,8 @@ export default function ChatRoute() {
 }
 `)
 
-// ---- patch โค้ด ChatterUI ----
+copyStoryData()
+
 writeFile('lib/whif/autoSampler.ts', `import { and, desc, isNotNull, isNull, notInArray, or } from 'drizzle-orm'
 
 import { db } from '@db/db'
