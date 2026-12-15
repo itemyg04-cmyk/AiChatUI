@@ -69,14 +69,20 @@ jobs:
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           "$SDKM" --list 2>/dev/null | grep -E "platforms;android-3[67]" || true
-          "$SDKM" "platforms;android-37.0" || "$SDKM" "platforms;android-37" || echo "sdkmanager fallback to Gradle"
+          "$SDKM" "platforms;android-37.0" \vert{}\vert{} "$SDKM" "platforms;android-37" || echo "sdkmanager fallback to Gradle"
           ls "$ANDROID_HOME/platforms"
 
       - name: Install JS dependencies
         working-directory: upstream
         run: npm ci
 
-      - name: Apply Whif AI features and redesigned UI
+      - name: Apply Whif AI features, redesigned UI, and config
+        env:
+          COMPILE_SDK: "37"
+          TARGET_SDK: "37"
+          MIN_SDK: "34"
+          APP_NAME: ${{ env.APP_NAME }}
+          APP_PACKAGE: ${{ env.APP_PACKAGE }}
         run: node scripts/apply-whif-app.mjs upstream
 
       - name: Typecheck Whif AI modules and patched files
@@ -96,9 +102,6 @@ jobs:
           MIN_SDK: "34"
         run: |
           set -euo pipefail
-          CFG_FILE="app.config.js"
-          [ -f "$CFG_FILE" ] || CFG_FILE="app/config.js"
-          node ../scripts/customize.mjs "$CFG_FILE"
           npx expo prebuild --platform android --clean
           sed -i '/^org.gradle.jvmargs/d;/^reactNativeArchitectures/d' android/gradle.properties
           printf '\norg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\nreactNativeArchitectures=arm64-v8a\n' >> android/gradle.properties
@@ -135,5 +138,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: whif-build-${{ github.run_number }}
-          name: "Whif AI Build ${{ github.run_number }} (${{ env.UPSTREAM_REF }}, API ${{ env.BUILT_SDK }})"
+          name: "Whif AI Build ${{ github.run_number }} (${{ env.UPSTREAM_REF }}, API${{ env.BUILT_SDK }})"
           files: out/*.apk
