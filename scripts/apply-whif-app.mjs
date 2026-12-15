@@ -125,12 +125,14 @@ writeFile('lib/whif/types.ts', [
     '    contextLength: number',
     '    temperature: number',
     '    repeatPenalty: number',
+    '    topP: number',
+    '    maxTokens: number',
     '    summary: string',
     '}',
     '',
 ])
 
-// 2) Scene Context Scaler
+// 2) Scene & Model Auto-Tune Scaler
 writeFile('lib/whif/contextScaler.ts', [
     "import type { WhifTunePreset } from './types'",
     '',
@@ -157,24 +159,28 @@ writeFile('lib/whif/contextScaler.ts', [
     '    const contextLength = Math.max(1024, Math.min(maxCtx, baseCtx + guests * 1024))',
     '    const temperature = Number(Math.min(1.12, 0.72 + guests * 0.07).toFixed(2))',
     '    const repeatPenalty = Number(Math.min(1.2, 1.06 + guests * 0.025).toFixed(2))',
+    '    const topP = Number(Math.min(0.96, 0.9 + guests * 0.02).toFixed(2))',
+    '    const maxTokens = guests === 0 ? 512 : Math.min(1024, 512 + guests * 128)',
     '',
     '    const summary =',
     '        guests === 0',
-    '            ? "ฉากเดี่ยว • Ctx " + contextLength + " • Temp " + temperature',
-    '            : "ร่วมฉาก " + totalCast + " ตัวละคร • Ctx " + contextLength + " • Temp " + temperature',
+    '            ? "ฉากเดี่ยว • Ctx " + contextLength + " • Temp " + temperature + " • Rep " + repeatPenalty',
+    '            : "ร่วมฉาก " + totalCast + " ตัวละคร • Ctx " + contextLength + " • Temp " + temperature + " • Rep " + repeatPenalty',
     '',
     '    return {',
     '        totalCast,',
     '        contextLength,',
     '        temperature,',
     '        repeatPenalty,',
+    '        topP,',
+    '        maxTokens,',
     '        summary,',
     '    }',
     '}',
     '',
 ])
 
-// 3) Core Whif AI Store + Tag Processor + Thinking Filter
+// 3) Core Whif AI Store + Tag Processor + Thinking Filter + Auto-Tune Bridge
 writeFile('lib/whif/store.ts', [
     "import { create } from 'zustand'",
     "import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware'",
@@ -321,6 +327,8 @@ writeFile('lib/whif/store.ts', [
     '    personas: Record<string, WhifPersonaProfile>',
     '    rooms: Record<string, WhifSceneRoom>',
     '    tune: WhifTunePreset',
+    '    autoTuneEnabled: boolean',
+    '    setAutoTuneEnabled: (enabled: boolean) => void',
     '    randomizePersona: (id: string | number, name?: string, includeNsfw?: boolean) => WhifPersonaProfile',
     '    ensureRoom: (chatId: string | number, mainId?: string | number, mainName?: string) => WhifSceneRoom',
     '    toggleGuest: (chatId: string | number, guest: WhifGuestCharacter) => void',
@@ -351,6 +359,11 @@ writeFile('lib/whif/store.ts', [
     '            personas: {},',
     '            rooms: {},',
     '            tune: computeSceneTune({ guestCount: 0 }),',
+    '            autoTuneEnabled: true,',
+    '',
+    '            setAutoTuneEnabled: (enabled) => {',
+    '                set({ autoTuneEnabled: Boolean(enabled) })',
+    '            },',
     '',
     "            randomizePersona: (id, name = 'ตัวละคร', includeNsfw = true) => {",
     "                const safeId = String(id || 'draft-char')",
@@ -416,7 +429,9 @@ writeFile('lib/whif/store.ts', [
     '                    const nextGuests = exists',
     '                        ? room.guests.filter((g) => g.id !== guest.id)',
     '                        : [...room.guests, guest]',
-    '                    const nextTune = computeSceneTune({ guestCount: nextGuests.length })',
+    '                    const nextTune = state.autoTuneEnabled',
+    '                        ? computeSceneTune({ guestCount: nextGuests.length })',
+    '                        : state.tune',
     '                    return {',
     '                        tune: nextTune,',
     '                        rooms: {',
@@ -554,7 +569,7 @@ writeFile('lib/whif/store.ts', [
     '                const room = get().rooms[safeChat]',
     '                const guestCount = room?.guests?.length ?? 0',
     '                const preset = computeSceneTune({ guestCount, currentContext })',
-    '                set({ tune: preset })',
+    '                set({ tune: preset, autoTuneEnabled: true })',
     '                return preset',
     '            },',
     '',
@@ -582,8 +597,11 @@ writeFile('lib/whif/store.ts', [
     "                        ? 'ตัวละครในฉาก: ' + characterName + ' (หลัก) + ' + room.guests.map((g) => g.name + ' [' + (g.traits.join(', ') || g.roleHint) + ']').join(' / ') + ' (แยกบทพูดชัดเจน)'",
     "                        : 'ตัวละครในฉาก: ' + characterName + ' (หลัก)'",
     '',
+    '                const tuneLine =',
+    "                    'โหมดฉาก: ' + state.tune.summary + ' (MaxTokens ' + state.tune.maxTokens + ')'",
+    '',
     '                return [',
-    "                    '[' + guestText + ']'",
+    "                    '[' + guestText + ' | ' + tuneLine + ']'",
     "                    '[สถานะ ' + characterName + ': ' + statusLine + ' | ' + traitText + ']'",
     "                    '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ/การยินยอม ตอบเป็นบทพูด/ท่าทีตัวละครภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือ thinking]'",
     "                    '[ทุกเทิร์นให้ปิดท้ายด้วยแท็ก <<ชื่อค่า+1..5|ชื่อค่า-1..5>> ตามผลของเทิร์นนี้ หรือ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]'",
@@ -613,8 +631,12 @@ writeFile('lib/whif/store.ts', [
     '    characterId?: string | number',
     '): string {',
     '    try {',
+    '        const store = useWhifStore.getState()',
+    '        if (store.autoTuneEnabled) {',
+    '            store.runSceneAutoTune(chatId)',
+    '        }',
     "        const base = String(userPrompt ?? '').trim()",
-    '        const block = useWhifStore.getState().buildScenePrompt(chatId, characterName, characterId)',
+    '        const block = store.buildScenePrompt(chatId, characterName, characterId)',
     "        if (!block || base.includes('[สถานะ ')) return base",
     "        return base ? base + '\\n\\n' + block : block",
     '    } catch {',
@@ -624,7 +646,7 @@ writeFile('lib/whif/store.ts', [
     '',
 ])
 
-// 4) Redesigned Whif Scene Header + 7-Status Bar + Guest Cast Picker
+// 4) Redesigned Whif Scene Header + 7-Status Bar + Guest Cast Picker + Quick Auto-Tune
 writeFile('lib/whif/WhifSceneHeader.tsx', [
     "import { useEffect, useState } from 'react'",
     "import { Modal, Pressable, ScrollView, Text, View } from 'react-native'",
@@ -654,17 +676,22 @@ writeFile('lib/whif/WhifSceneHeader.tsx', [
     "    const roomId = String(chatId ?? 'default-chat')",
     '    const room = useWhifStore((s) => s.rooms[roomId])',
     '    const tune = useWhifStore((s) => s.tune)',
+    '    const autoTuneEnabled = useWhifStore((s) => s.autoTuneEnabled)',
     '    const ensureRoom = useWhifStore((s) => s.ensureRoom)',
     '    const toggleGuest = useWhifStore((s) => s.toggleGuest)',
     '    const adjustStatus = useWhifStore((s) => s.adjustStatus)',
     '    const undoStatus = useWhifStore((s) => s.undoStatus)',
     '    const resetStatus = useWhifStore((s) => s.resetStatus)',
+    '    const runSceneAutoTune = useWhifStore((s) => s.runSceneAutoTune)',
     '',
     '    useEffect(() => {',
     '        if (chatId !== undefined) {',
     '            ensureRoom(chatId, characterId, characterName)',
+    '            if (autoTuneEnabled) {',
+    '                runSceneAutoTune(chatId)',
+    '            }',
     '        }',
-    '    }, [chatId, characterId, characterName, ensureRoom])',
+    '    }, [chatId, characterId, characterName, autoTuneEnabled, ensureRoom, runSceneAutoTune])',
     '',
     '    if (chatId === undefined) return null',
     '',
@@ -822,6 +849,19 @@ writeFile('lib/whif/WhifSceneHeader.tsx', [
     '                            }}>',
     '                            <Text style={{ color: \'#f8fafc\', fontSize: 11, fontWeight: \'600\' }}>รีเซ็ตค่า</Text>',
     '                        </Pressable>',
+    '                        <Pressable',
+    '                            onPress={() => runSceneAutoTune(chatId)}',
+    '                            style={{',
+    '                                flex: 1,',
+    '                                paddingVertical: 7,',
+    '                                borderRadius: 9,',
+    "                                backgroundColor: '#065f46',",
+    '                                borderWidth: 1,',
+    "                                borderColor: '#34d399',",
+    "                                alignItems: 'center',",
+    '                            }}>',
+    '                            <Text style={{ color: \'#ecfdf5\', fontSize: 11, fontWeight: \'700\' }}>จูนอัตโนมัติ</Text>',
+    '                        </Pressable>',
     '                    </View>',
     '                </View>',
     '            )}',
@@ -911,7 +951,7 @@ writeFile('lib/whif/WhifSceneHeader.tsx', [
     '',
 ])
 
-// 5) Redesigned Trait Randomizer Card for Character Editor
+// 5) Trait Randomizer Card for Character Editor (Still active & integrated)
 writeFile('lib/whif/WhifTraitCard.tsx', [
     "import { useState } from 'react'",
     "import { Pressable, Text, View } from 'react-native'",
@@ -997,8 +1037,9 @@ writeFile('lib/whif/WhifTraitCard.tsx', [
     '',
 ])
 
-// 6) Redesigned Scene Auto-Tune Card
+// 6) Scene & Model Auto-Tune Card with Enable/Disable Toggle
 writeFile('lib/whif/WhifTuneCard.tsx', [
+    'import { useEffect } from \'react\'',
     "import { Pressable, Text, View } from 'react-native'",
     '',
     "import { useChatState } from '@lib/state/chat/state'",
@@ -1008,7 +1049,15 @@ writeFile('lib/whif/WhifTuneCard.tsx', [
     'export default function WhifTuneCard() {',
     "    const chatId = useChatState((s) => s.id ?? 'default-chat')",
     '    const tune = useWhifStore((s) => s.tune)',
+    '    const autoTuneEnabled = useWhifStore((s) => s.autoTuneEnabled)',
+    '    const setAutoTuneEnabled = useWhifStore((s) => s.setAutoTuneEnabled)',
     '    const runSceneAutoTune = useWhifStore((s) => s.runSceneAutoTune)',
+    '',
+    '    useEffect(() => {',
+    '        if (autoTuneEnabled) {',
+    '            runSceneAutoTune(chatId)',
+    '        }',
+    '    }, [chatId, autoTuneEnabled, runSceneAutoTune])',
     '',
     '    return (',
     '        <View',
@@ -1022,10 +1071,27 @@ writeFile('lib/whif/WhifTuneCard.tsx', [
     "                borderColor: '#334155',",
     '                gap: 8,',
     '            }}>',
-    '            <Text style={{ color: \'#f8fafc\', fontSize: 13, fontWeight: \'700\' }}>',
-    '                Whif AI • ปรับค่าบริบทตามจำนวนตัวละครในฉาก',
-    '            </Text>',
+    '            <View style={{ flexDirection: \'row\', justifyContent: \'space-between\', alignItems: \'center\' }}>',
+    '                <Text style={{ color: \'#f8fafc\', fontSize: 13, fontWeight: \'700\' }}>',
+    '                    Whif AI • ตั้งค่าอัตโนมัติ (Auto-Tune)',
+    '                </Text>',
+    '                <Pressable',
+    '                    onPress={() => setAutoTuneEnabled(!autoTuneEnabled)}',
+    '                    style={{',
+    '                        paddingHorizontal: 9,',
+    '                        paddingVertical: 4,',
+    '                        borderRadius: 7,',
+    "                        backgroundColor: autoTuneEnabled ? '#065f46' : '#334155',",
+    '                    }}>',
+    '                    <Text style={{ color: \'#ffffff\', fontSize: 11, fontWeight: \'700\' }}>',
+    "                        {autoTuneEnabled ? 'อัตโนมัติ: เปิด' : 'อัตโนมัติ: ปิด'}",
+    '                    </Text>',
+    '                </Pressable>',
+    '            </View>',
     '            <Text style={{ color: \'#cbd5e1\', fontSize: 12 }}>{tune.summary}</Text>',
+    '            <Text style={{ color: \'#94a3b8\', fontSize: 11 }}>',
+    "                {'Top-P ' + tune.topP + ' • MaxTokens ' + tune.maxTokens}",
+    '            </Text>',
     '            <Pressable',
     '                onPress={() => runSceneAutoTune(chatId)}',
     '                style={{',
@@ -1035,7 +1101,7 @@ writeFile('lib/whif/WhifTuneCard.tsx', [
     "                    alignItems: 'center',",
     '                }}>',
     '                <Text style={{ color: \'#ffffff\', fontSize: 12, fontWeight: \'700\' }}>',
-    '                    คำนวณค่าฉากอัตโนมัติ',
+    '                    ปรับค่าอัตโนมัติทันที',
     '                </Text>',
     '            </Pressable>',
     '        </View>',
@@ -1062,7 +1128,7 @@ writeFile('app/chat.tsx', [
     '',
 ])
 
-// 8) Patch engine & editor files safely
+// 8) Patch engine, character editor & model files safely
 patchFile('lib/engine/generation/inputs.ts', [
     {
         label: 'import whif store',
@@ -1137,4 +1203,4 @@ for (const modelFile of findSourceFiles(
     ])
 }
 
-console.log('[DONE] Whif AI app patch completed cleanly.')
+console.log('[DONE] Whif AI app patch with Trait Randomizer & Auto-Tune completed.')
