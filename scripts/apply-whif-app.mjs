@@ -125,6 +125,8 @@ export type WhifGuestCharacter = {
     traits: string[]
     /** คำอธิบายย่อ (ตัดแล้ว) ดึงจากการ์ดในคลัง ใช้ใส่ใน prompt */
     brief?: string
+    /** ชื่อเรียกอื่น/คำเรียกความสัมพันธ์ เช่น น้องสาว, พี่ชาย ใช้ตรวจว่าผู้ใช้พูดถึงคนนี้ */
+    aliases?: string[]
     /** ถ้าดึงมาจากคลังตัวละครของผู้ใช้ จะมี id ของการ์ด */
     libraryId?: number
     values: WhifStatusMap
@@ -656,7 +658,7 @@ export type ScenePromptInput = {
     values: WhifStatusMap
     traits: string[]
     ageText?: string
-    guests: Pick<WhifGuestCharacter, 'name' | 'roleHint' | 'traits' | 'brief' | 'values'>[]
+    guests: Pick<WhifGuestCharacter, 'name' | 'roleHint' | 'traits' | 'aliases' | 'brief' | 'values'>[]
     tone: WhifTone
     dialoguePct: WhifDialoguePct
     choicesEnabled: boolean
@@ -680,9 +682,22 @@ export function buildScenePromptText(p: ScenePromptInput): string {
                 p.characterName +
                 ' (หลัก) + ' +
                 p.guests
-                    .map((g) => g.name + ' [' + ((g.traits.join(', ') || g.roleHint || g.brief) ?? '') + ']')
+                    .map(
+                        (g) =>
+                            g.name +
+                            (g.aliases && g.aliases.length > 0 ? ' (ถูกเรียกว่า ' + g.aliases.join(', ') + ')' : '') +
+                            ' [' +
+                            ((g.traits.join(', ') || g.roleHint || g.brief) ?? '') +
+                            ']'
+                    )
                     .join(' / ') +
-                ' — เขียนบทพูดและท่าทางของแต่ละคนแยกกันให้ชัด ขึ้นต้นด้วยชื่อคนพูด ทุกคนมีความรู้สึกต่อผู้ใช้เป็นของตัวเอง]'
+                ' — ผู้ร่วมฉากเป็นตัวละครที่มีตัวตน พูดและตัดสินใจเองได้ ห้ามให้ ' +
+                p.characterName +
+                ' เล่า พูด หรือรู้สึกแทน เมื่อผู้ใช้หรือ ' +
+                p.characterName +
+                ' เอ่ยถึงหรือพูดกับใคร คนนั้นต้องตอบด้วยบทพูดและท่าทางของตัวเองในย่อหน้าแยก ขึ้นต้นด้วยชื่อคนนั้น แต่ละคนมีนิสัยและความรู้สึกต่อผู้ใช้เป็นของตัวเอง ผลัดกันนำเรื่องได้ ไม่ใช่ ' +
+                p.characterName +
+                ' นำคนเดียว]'
         )
         for (const g of p.guests) {
             if (g.brief) lines.push('[ข้อมูล ' + g.name + ': ' + g.brief + ']')
@@ -837,9 +852,9 @@ export { cleanWhifReplyText } from './logic'
 
 /** ผู้ร่วมฉากสำเร็จรูป (ดึงตัวละครจากคลังของผู้ใช้มาร่วมฉากได้ด้วย) */
 export const WHIF_GUEST_PRESETS: WhifGuestSeed[] = [
-    { id: 'guest_bestie', name: 'เพื่อนสนิทตัวป่วน', roleHint: 'คอยแซวและเปิดประเด็น', traits: ['ชอบแกล้ง', 'ขี้อ้อน'] },
-    { id: 'guest_senpai', name: 'รุ่นพี่สายยั่ว', roleHint: 'ยั่วเก่งและคุมจังหวะบทสนทนา', traits: ['ชอบเป็นฝ่ายนำ', 'ยั่วยวนเปิดเผยตรงไปตรงมา'] },
-    { id: 'guest_ally', name: 'คนคุ้นเคยสายซัพพอร์ต', roleHint: 'ช่วยคลายบรรยากาศและรับฟัง', traits: ['ขี้อายแต่ลึกๆ กล้ากว่าที่คิด'] },
+    { id: 'guest_bestie', name: 'เพื่อนสนิทตัวป่วน', roleHint: 'คอยแซวและเปิดประเด็น', traits: ['ชอบแกล้ง', 'ขี้อ้อน'], aliases: ['เพื่อนสนิท', 'เพื่อน'] },
+    { id: 'guest_senpai', name: 'รุ่นพี่สายยั่ว', roleHint: 'ยั่วเก่งและคุมจังหวะบทสนทนา', traits: ['ชอบเป็นฝ่ายนำ', 'ยั่วยวนเปิดเผยตรงไปตรงมา'], aliases: ['รุ่นพี่'] },
+    { id: 'guest_ally', name: 'คนคุ้นเคยสายซัพพอร์ต', roleHint: 'ช่วยคลายบรรยากาศและรับฟัง', traits: ['ขี้อายแต่ลึกๆ กล้ากว่าที่คิด'], aliases: ['คนคุ้นเคย'] },
 ]
 
 export type WhifActorId = 'main' | string
@@ -871,6 +886,7 @@ function sanitizeRoom(chatId: string, raw: any): WhifSceneRoom {
                   roleHint: String(g.roleHint ?? ''),
                   traits: Array.isArray(g.traits) ? g.traits.map(String) : [],
                   brief: typeof g.brief === 'string' ? g.brief : undefined,
+                  aliases: Array.isArray(g.aliases) ? g.aliases.map(String).filter(Boolean).slice(0, 8) : [],
                   libraryId: typeof g.libraryId === 'number' ? g.libraryId : undefined,
                   values: normalizeStatusMap(g.values),
                   history: Array.isArray(g.history) ? g.history.map(normalizeStatusMap) : [],
@@ -1199,10 +1215,28 @@ export function processWhifModelReply(chatId: string | number, rawText: string):
 }
 
 let whifTail = ''
+let whifMainName = ''
+let whifGuests: { name: string; terms: string[] }[] = []
 
-/** ข้อความสถานะล่าสุดที่ ContextBuilder จะต่อท้ายข้อความผู้ใช้ล่าสุด */
-export function getWhifTailText(): string {
-    return whifTail
+/** ตัดวรรณยุกต์/ไม้ไต่คู้/การันต์และช่องว่าง เพื่อให้จับชื่อได้แม้พิมพ์ไม่ตรงเป๊ะ (เช่น เฟย กับ เฟย์) */
+const normThai = (t: string) => String(t ?? '').toLowerCase().replace(/[็-์]/g, '').replace(/ /g, '')
+
+/** ข้อความสถานะล่าสุดที่ ContextBuilder จะต่อท้ายข้อความผู้ใช้ล่าสุด (ถ้าข้อความเอ่ยถึงผู้ร่วมฉาก ทั้งชื่อและคำเรียกความสัมพันธ์ จะเพิ่มคำสั่งให้คนนั้นตอบเอง) */
+export function getWhifTailText(userText?: string): string {
+    if (!whifTail) return ''
+    const text = normThai(String(userText ?? ''))
+    const hitNames = whifGuests.filter((g) => g.terms.some((t) => t.length >= 2 && text.includes(t))).map((g) => g.name)
+    const hint =
+        hitNames.length > 0
+            ? '[ข้อความล่าสุดเอ่ยถึง ' +
+              hitNames.join(', ') +
+              ' ในเทิร์นนี้ให้ ' +
+              hitNames.join(', ') +
+              ' มีบทพูดและท่าทางของตัวเองเป็นย่อหน้าแยก ขึ้นต้นด้วยชื่อคนนั้น ห้ามให้ ' +
+              whifMainName +
+              ' พูดหรืออธิบายความรู้สึกแทน]\\n'
+            : ''
+    return '\\n\\n' + hint + whifTail
 }
 
 /** ต่อบล็อกสถานะท้าย description ของสำเนาตัวละครที่ใช้สร้าง prompt (ไม่แก้ข้อมูลที่เซฟในฐานข้อมูล) */
@@ -1219,10 +1253,16 @@ export function withWhifScene<T>(chatId: number | string, character: T): T {
         const tailScene = store.buildScenePrompt(chatId, name, c.id, 'tail')
         const directorBlock = buildDirectorBlock(chatId, name, store.rooms[String(chatId ?? 'default-chat')]?.values)
         whifTail = directorBlock ? tailScene + '\\n' + directorBlock : tailScene
+        whifMainName = name
+        whifGuests = (store.rooms[String(chatId ?? 'default-chat')]?.guests ?? []).map((g) => ({
+            name: g.name,
+            terms: [g.name, ...(g.aliases ?? [])].map(normThai).filter(Boolean),
+        }))
         const desc = typeof c.description === 'string' ? c.description : ''
         return { ...c, description: desc ? desc + '\\n\\n' + sceneBlock : sceneBlock } as T
     } catch {
         whifTail = ''
+        whifGuests = []
         return character
     }
 }
@@ -1412,13 +1452,43 @@ type LibraryItem = { id: number; name: string }
 
 const squash = (text: string) => text.replace(/\\s+/g, ' ').trim()
 
+const KINSHIP_WORDS = [
+    'พี่สาว',
+    'พี่ชาย',
+    'น้องสาว',
+    'น้องชาย',
+    'เพื่อนสนิท',
+    'เพื่อนบ้าน',
+    'เพื่อนร่วมงาน',
+    'รุ่นพี่',
+    'รุ่นน้อง',
+    'ลูกสาว',
+    'ลูกชาย',
+    'ภรรยา',
+    'หัวหน้า',
+    'เจ้านาย',
+    'อาจารย์',
+    'แฟนเก่า',
+]
+
+/** ชื่อเรียกอื่นของตัวละคร: อ่านจากบรรทัด "ชื่อเรียกอื่น: ก, ข" ในการ์ดก่อน แล้วเติมคำเรียกความสัมพันธ์ที่เจอในการ์ด */
+function extractGuestAliases(text: string, name: string): string[] {
+    const found: string[] = []
+    const m = /(?:ชื่อเรียกอื่น|ชื่อเรียก|ชื่อเล่น|เรียกว่า|aliases?)\\s*[:：=]\\s*([^\\n]+)/i.exec(text)
+    if (m) found.push(...m[1].split(/[,，、;；|]/).map((x) => x.trim()))
+    for (const w of KINSHIP_WORDS) if (text.includes(w)) found.push(w)
+    return Array.from(new Set(found.filter((x) => x.length >= 2 && x !== name))).slice(0, 8)
+}
+
 async function buildLibrarySeed(libraryId: number, fallbackName: string): Promise<WhifGuestSeed> {
     let brief: string | undefined
     let name = fallbackName
+    let aliases: string[] = []
     try {
         const row = await Characters.db.query.cardRow(libraryId)
         if (row) {
             name = row.name || fallbackName
+            aliases = extractGuestAliases([row.personality, row.description].filter(Boolean).join('\\n'), name)
             const text = squash([row.personality, row.description].filter(Boolean).join(' '))
             if (text) brief = text.length > BRIEF_MAX ? text.slice(0, BRIEF_MAX - 1) + '…' : text
         }
@@ -1432,6 +1502,7 @@ async function buildLibrarySeed(libraryId: number, fallbackName: string): Promis
         roleHint: 'ตัวละครจากคลังของคุณ',
         traits: [],
         brief,
+        aliases,
     }
 }
 
@@ -2253,135 +2324,4 @@ patchFile('screens/SamplerManagerScreen/index.tsx', [
     {
         label: "ฟังก์ชัน auto sampler",
         from: "    const samplerList = getSamplerList()\n",
-        to: "    const handleAutoSampler = async () => {\n        if (appMode !== 'local') {\n            Logger.errorToast(\n                t('sampler.autoTune.localOnly', {\n                    defaultValue: 'ตั้งค่าอัตโนมัติใช้ได้เฉพาะโหมดโมเดลในเครื่อง (Local)',\n                })\n            )\n            return\n        }\n        try {\n            const result = await buildAutoSampler()\n            if (!result) {\n                Logger.errorToast(\n                    t('sampler.autoTune.noModel', {\n                        defaultValue: 'ยังไม่มีโมเดลในเครื่อง กรุณา import โมเดลก่อน',\n                    })\n                )\n                return\n            }\n            const sourceText =\n                result.source === 'loaded'\n                    ? 'โมเดลที่กำลังใช้งาน'\n                    : result.source === 'recent'\n                      ? 'โมเดลที่โหลดล่าสุด'\n                      : 'โมเดลที่ import ล่าสุด'\n            Alert.alert({\n                title: t('sampler.autoTune.title', { defaultValue: 'ตั้งค่า Sampler อัตโนมัติ' }),\n                description:\n                    'อ้างอิงจาก' +\n                    sourceText +\n                    '\\n' +\n                    result.summary +\n                    (result.notes.length > 0 ? '\\n\\n' + result.notes.join('\\n') : '') +\n                    '\\n\\nค่าที่ตั้งไว้ในพรีเซ็ตนี้ (Temp, Top-P/K, Min-P, Repetition, DRY, ความยาวคำตอบ) จะถูกแทนที่',\n                buttons: [\n                    { label: t('common.actions.cancel') },\n                    {\n                        label: t('sampler.autoTune.apply', { defaultValue: 'ใช้ค่านี้' }),\n                        onPress: () => {\n                            updateCurrentConfig({\n                                ...currentConfig,\n                                data: mergeAutoSampler(currentConfig.data, result.values),\n                            })\n                            Logger.infoToast(\n                                t('sampler.autoTune.done', {\n                                    defaultValue: 'ตั้งค่า Sampler อัตโนมัติแล้ว',\n                                })\n                            )\n                        },\n                    },\n                ],\n            })\n        } catch (error) {\n            Logger.errorToast(\n                t('sampler.autoTune.failed', { defaultValue: 'ตั้งค่าอัตโนมัติไม่สำเร็จ' }),\n                error\n            )\n        }\n    }\n\n    const samplerList = getSamplerList()\n",
-        guard: "const handleAutoSampler",
-    },
-    {
-        label: "เมนู auto sampler",
-        from: "                <ContextMenu.Button\n                    label={t('sampler.export')}",
-        to: "                <ContextMenu.Button\n                    label={t('sampler.autoTune.title', { defaultValue: 'ตั้งค่า Sampler อัตโนมัติ' })}\n                    icon=\"thunderbolt\"\n                    onPress={() => {\n                        handleAutoSampler()\n                    }}\n                />\n                <ContextMenu.Button\n                    label={t('sampler.export')}",
-        guard: "icon=\"thunderbolt\"",
-    },
-    {
-        label: "ปุ่ม auto sampler บนหน้า",
-        from: "            {samplerList.length !== 0 && currentConfig && (\n",
-        to: "            {appMode === 'local' && (\n                <View style={{ marginHorizontal: spacing.xl, marginBottom: spacing.m }}>\n                    <ThemedButton\n                        label={t('sampler.autoTune.button', {\n                            defaultValue: 'ตั้งค่าอัตโนมัติตามโมเดลและเครื่อง',\n                        })}\n                        onPress={handleAutoSampler}\n                    />\n                </View>\n            )}\n            {samplerList.length !== 0 && currentConfig && (\n",
-        guard: "sampler.autoTune.button",
-    },
-])
-
-patchFile('lib/engine/generation/inputs.ts', [
-    {
-        label: 'import whif',
-        from: "import { getDataSources } from '../DataSources'\n",
-        to: "import { getDataSources } from '../DataSources'\nimport { applyWhifConfigTune, applyWhifSamplerTune, withWhifScene } from '@lib/whif/store'\n",
-        guard: 'withWhifScene } from',
-    },
-    {
-        label: 'ฉีดสถานะ/คำสั่งแท็กเข้า prompt ของตัวละคร',
-        from: '        character: copyInputs(character),',
-        to: '        character: withWhifScene(chatId, copyInputs(character)),',
-        guard: 'withWhifScene(chatId',
-    },
-    {
-        label: 'auto-tune sampler',
-        from: '        samplers: copyInputs(getCurrentSampler()),',
-        to: '        samplers: applyWhifSamplerTune(chatId, copyInputs(getCurrentSampler())),',
-        guard: 'applyWhifSamplerTune(chatId',
-    },
-    {
-        label: 'auto-tune context',
-        regex: /( +)localConfig: (copyInputs\([A-Za-z.]+\.getState\(\)\.config\)),/,
-        to: (indent, expr) => indent + 'localConfig: applyWhifConfigTune(chatId, ' + expr + '),',
-        guard: 'applyWhifConfigTune(chatId',
-    },
-])
-
-patchFile('lib/engine/API/ContextBuilder.ts', [
-    {
-        label: 'import whif tail',
-        from: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\n",
-        to: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\nimport { getWhifTailText } from '@lib/whif/store'\n",
-        guard: 'getWhifTailText } from',
-    },
-    {
-        label: 'หาข้อความผู้ใช้ล่าสุด',
-        from: '    const contextMessages: ContextMessage[] = []\n',
-        to: '    const contextMessages: ContextMessage[] = []\n    const whifLastUserId = [...messages].reverse().find((m) => m.is_user)?.id\n    const whifTail = getWhifTailText()\n',
-        guard: 'whifLastUserId =',
-    },
-    {
-        label: 'ต่อสถานะท้ายข้อความผู้ใช้ล่าสุด',
-        from: 'replaceMacros(`${timestamp}${name}${reasoning}${swipe.swipe}`, params.macros),',
-        to: "replaceMacros(\n                `${timestamp}${name}${reasoning}${swipe.swipe}${message.id === whifLastUserId && whifTail ? '\\n\\n' + whifTail : ''}`,\n                params.macros\n            ),",
-        guard: 'whifLastUserId && whifTail',
-    },
-])
-
-patchFile('lib/engine/generation/lifecycle.ts', [
-    {
-        label: 'import whif',
-        from: "import { mmkv } from '@lib/storage/MMKV'\n",
-        to: "import { mmkv } from '@lib/storage/MMKV'\nimport { cleanWhifReplyText, processWhifModelReply } from '@lib/whif/store'\n",
-        guard: 'processWhifModelReply }',
-    },
-    {
-        label: 'อ่านแท็กสถานะตอนเซฟคำตอบ',
-        from: 'updateSwipe(generation.swipeId, generation.text, {',
-        to: 'updateSwipe(generation.swipeId, processWhifModelReply(generation.chatId, generation.text), {',
-        guard: 'processWhifModelReply(generation.chatId',
-    },
-    {
-        label: 'ตัดแท็กออกจากข้อความแจ้งเตือน',
-        from: '                text: generation.text,',
-        to: '                text: cleanWhifReplyText(generation.text),',
-        guard: 'cleanWhifReplyText(generation.text)',
-    },
-])
-
-patchFile('screens/CharacterEditorScreen.tsx', [
-    {
-        label: 'import WhifTraitCard',
-        from: "import { Theme } from '@lib/theme/ThemeManager'\n",
-        to: "import { Theme } from '@lib/theme/ThemeManager'\nimport WhifTraitCard from '@lib/whif/WhifTraitCard'\n",
-        guard: 'import WhifTraitCard',
-    },
-    {
-        label: 'วางการ์ดสุ่มนิสัย',
-        from: 'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>',
-        to: 'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>\n                        <WhifTraitCard\n                            characterId={characterId}\n                            card={cardDraft}\n                            onChange={updateCardDraft}\n                        />',
-        guard: '<WhifTraitCard',
-    },
-])
-
-// ---- ชื่อแอป / package / SDK ----
-const configPath = ['app.config.ts', 'app.config.js', 'app.config.mjs']
-    .map((f) => path.join(upstreamRoot, f))
-    .find((p) => fs.existsSync(p))
-if (configPath) {
-    let cfg = fs.readFileSync(configPath, 'utf8')
-    const before = cfg
-    const appName = process.env.APP_NAME || 'Whif AI'
-    const appPackage = process.env.APP_PACKAGE || 'com.whifai.chat'
-    const minSdk = Number(process.env.MIN_SDK || 34)
-    const compileSdk = Number(process.env.COMPILE_SDK || 37)
-    const targetSdk = Number(process.env.TARGET_SDK || 37)
-
-    cfg = cfg
-        .split("'com.Vali98.ChatterUIDev'").join("'" + appPackage + ".dev'")
-        .split("'com.Vali98.ChatterUI'").join("'" + appPackage + "'")
-        .split("IS_DEV ? 'ChatterUI (DEV)' : 'ChatterUI'").join("IS_DEV ? '" + appName + " (DEV)' : '" + appName + "'")
-
-    if (!cfg.includes('minSdkVersion: ' + minSdk) && cfg.includes('largeHeap: true,')) {
-        cfg = cfg.split('largeHeap: true,').join(
-            'largeHeap: true,\n                        minSdkVersion: ' + minSdk + ',\n                        compileSdkVersion: ' + compileSdk + ',\n                        targetSdkVersion: ' + targetSdk + ','
-        )
-    }
-    if (cfg === before) console.warn('[WARN] ไม่พบข้อความชื่อแอป/package ใน ' + configPath + ' ชื่อแอปอาจยังเป็น ChatterUI')
-    fs.writeFileSync(configPath, cfg, 'utf8')
-    console.log('[OK] Customized ' + path.basename(configPath))
-} else {
-    console.warn('[WARN] ไม่พบ app.config.* ข้ามการตั้งชื่อแอป')
-}
-
-console.log('[DONE] Whif AI patch completed.')
+        to: "    const handleAutoSampler = async () => {\n        if (appMode !== 'local') {\n            Logger.errorToast(\n                t('sampler.autoTune.localOnly', {\n                    defaultValue: 'ตั้งค่าอัตโนมัติใช้ได้เฉพาะโหมดโมเดลในเครื่อง (Local)',\n                })\n            )\n            return\n        }\n        try {\n            const result = await buildAutoSampler()\n            if (!result) {\n                Logger.errorToast(\n                    t('sampler.autoTune.noModel', {\n                        defaultValue: 'ยังไม่มีโมเดลในเครื่อง กรุณา import โมเดลก่อน',\n                    })\n                )\n                return\n            }\n            const sourceText =\n                result.source === 'loaded'\n                    ? 'โมเดลที่กำลังใช้งาน'\n                    : result.source === 'recent'\n                      ? 'โมเดลที่โหลดล่าสุด'\n                      : 'โมเดลที่ import ล่าสุด'\n            Alert.alert({\n                title: 
