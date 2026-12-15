@@ -2324,4 +2324,173 @@ patchFile('screens/SamplerManagerScreen/index.tsx', [
     {
         label: "ฟังก์ชัน auto sampler",
         from: "    const samplerList = getSamplerList()\n",
-        to: "    const handleAutoSampler = async () => {\n        if (appMode !== 'local') {\n            Logger.errorToast(\n                t('sampler.autoTune.localOnly', {\n                    defaultValue: 'ตั้งค่าอัตโนมัติใช้ได้เฉพาะโหมดโมเดลในเครื่อง (Local)',\n                })\n            )\n            return\n        }\n        try {\n            const result = await buildAutoSampler()\n            if (!result) {\n                Logger.errorToast(\n                    t('sampler.autoTune.noModel', {\n                        defaultValue: 'ยังไม่มีโมเดลในเครื่อง กรุณา import โมเดลก่อน',\n                    })\n                )\n                return\n            }\n            const sourceText =\n                result.source === 'loaded'\n                    ? 'โมเดลที่กำลังใช้งาน'\n                    : result.source === 'recent'\n                      ? 'โมเดลที่โหลดล่าสุด'\n                      : 'โมเดลที่ import ล่าสุด'\n            Alert.alert({\n                title: 
+        to:
+            "    const handleAutoSampler = async () => {\n        if (appMode !== 'local') {\n            Logger." +
+            "errorToast(\n                t('sampler.autoTune.localOnly', {\n                    defaultValue: 'ต" +
+            "ั้งค่าอัตโนมัติใช้ได้เฉพาะโหมดโมเดลในเครื่อง (Local)',\n                })\n            )\n         " +
+            "   return\n        }\n        try {\n            const result = await buildAutoSampler()\n          " +
+            "  if (!result) {\n                Logger.errorToast(\n                    t('sampler.autoTune.noMode" +
+            "l', {\n                        defaultValue: 'ยังไม่มีโมเดลในเครื่อง กรุณา import โมเดลก่อน',\n     " +
+            "               })\n                )\n                return\n            }\n            const sourc" +
+            "eText =\n                result.source === 'loaded'\n                    ? 'โมเดลที่กำลังใช้งาน'\n  " +
+            "                  : result.source === 'recent'\n                      ? 'โมเดลที่โหลดล่าสุด'\n      " +
+            "                : 'โมเดลที่ import ล่าสุด'\n            Alert.alert({\n                title: t('sam" +
+            "pler.autoTune.title', { defaultValue: 'ตั้งค่า Sampler อัตโนมัติ' }),\n                description:\n" +
+            "                    'อ้างอิงจาก' +\n                    sourceText +\n                    '\\n' +\n " +
+            "                   result.summary +\n                    (result.notes.length > 0 ? '\\n\\n' + resul" +
+            "t.notes.join('\\n') : '') +\n                    '\\n\\nค่าที่ตั้งไว้ในพรีเซ็ตนี้ (Temp, Top-P/K, Mi" +
+            "n-P, Repetition, DRY, ความยาวคำตอบ) จะถูกแทนที่',\n                buttons: [\n                    {" +
+            " label: t('common.actions.cancel') },\n                    {\n                        label: t('samp" +
+            "ler.autoTune.apply', { defaultValue: 'ใช้ค่านี้' }),\n                        onPress: () => {\n    " +
+            "                        updateCurrentConfig({\n                                ...currentConfig,\n  " +
+            "                              data: mergeAutoSampler(currentConfig.data, result.values),\n          " +
+            "                  })\n                            Logger.infoToast(\n                               " +
+            " t('sampler.autoTune.done', {\n                                    defaultValue: 'ตั้งค่า Sampler อั" +
+            "ตโนมัติแล้ว',\n                                })\n                            )\n                  " +
+            "      },\n                    },\n                ],\n            })\n        } catch (error) {\n   " +
+            "         Logger.errorToast(\n                t('sampler.autoTune.failed', { defaultValue: 'ตั้งค่าอั" +
+            "ตโนมัติไม่สำเร็จ' }),\n                error\n            )\n        }\n    }\n\n    const samplerLi" +
+            "st = getSamplerList()\n",
+        guard: "const handleAutoSampler",
+    },
+    {
+        label: "เมนู auto sampler",
+        from: "                <ContextMenu.Button\n                    label={t('sampler.export')}",
+        to:
+            "                <ContextMenu.Button\n                    label={t('sampler.autoTune.title', { defaul" +
+            "tValue: 'ตั้งค่า Sampler อัตโนมัติ' })}\n                    icon=\"thunderbolt\"\n                 " +
+            "   onPress={() => {\n                        handleAutoSampler()\n                    }}\n          " +
+            "      />\n                <ContextMenu.Button\n                    label={t('sampler.export')}",
+        guard: "icon=\"thunderbolt\"",
+    },
+    {
+        label: "ปุ่ม auto sampler บนหน้า",
+        from: "            {samplerList.length !== 0 && currentConfig && (\n",
+        to:
+            "            {appMode === 'local' && (\n                <View style={{ marginHorizontal: spacing.xl, " +
+            "marginBottom: spacing.m }}>\n                    <ThemedButton\n                        label={t('sa" +
+            "mpler.autoTune.button', {\n                            defaultValue: 'ตั้งค่าอัตโนมัติตามโมเดลและเคร" +
+            "ื่อง',\n                        })}\n                        onPress={handleAutoSampler}\n          " +
+            "          />\n                </View>\n            )}\n            {samplerList.length !== 0 && curr" +
+            "entConfig && (\n",
+        guard: "sampler.autoTune.button",
+    },
+])
+
+patchFile('lib/engine/generation/inputs.ts', [
+    {
+        label: 'import whif',
+        from: "import { getDataSources } from '../DataSources'\n",
+        to: "import { getDataSources } from '../DataSources'\nimport { applyWhifConfigTune, applyWhifSamplerTune, withWhifScene } from '@lib/whif/store'\n",
+        guard: 'withWhifScene } from',
+    },
+    {
+        label: 'ฉีดสถานะ/คำสั่งแท็กเข้า prompt ของตัวละคร',
+        from: '        character: copyInputs(character),',
+        to: '        character: withWhifScene(chatId, copyInputs(character)),',
+        guard: 'withWhifScene(chatId',
+    },
+    {
+        label: 'auto-tune sampler',
+        from: '        samplers: copyInputs(getCurrentSampler()),',
+        to: '        samplers: applyWhifSamplerTune(chatId, copyInputs(getCurrentSampler())),',
+        guard: 'applyWhifSamplerTune(chatId',
+    },
+    {
+        label: 'auto-tune context',
+        regex: /( +)localConfig: (copyInputs\([A-Za-z.]+\.getState\(\)\.config\)),/,
+        to: (indent, expr) => indent + 'localConfig: applyWhifConfigTune(chatId, ' + expr + '),',
+        guard: 'applyWhifConfigTune(chatId',
+    },
+])
+
+patchFile('lib/engine/API/ContextBuilder.ts', [
+    {
+        label: 'import whif tail',
+        from: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\n",
+        to: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\nimport { getWhifTailText } from '@lib/whif/store'\n",
+        guard: 'getWhifTailText } from',
+    },
+    {
+        label: 'หาข้อความผู้ใช้ล่าสุด',
+        from: '    const contextMessages: ContextMessage[] = []\n',
+        to: '    const contextMessages: ContextMessage[] = []\n    const whifLastUserId = [...messages].reverse().find((m) => m.is_user)?.id\n',
+        guard: 'whifLastUserId =',
+    },
+    {
+        label: 'ต่อสถานะท้ายข้อความผู้ใช้ล่าสุด',
+        from: 'replaceMacros(`${timestamp}${name}${reasoning}${swipe.swipe}`, params.macros),',
+        to:
+            "replaceMacros(\n                `${timestamp}${name}${reasoning}${swipe.swipe}${message.id === whifL" +
+            "astUserId ? getWhifTailText(swipe.swipe) : ''}`,\n                params.macros\n            ),",
+        guard: 'getWhifTailText(swipe.swipe)',
+    },
+])
+
+patchFile('lib/engine/generation/lifecycle.ts', [
+    {
+        label: 'import whif',
+        from: "import { mmkv } from '@lib/storage/MMKV'\n",
+        to: "import { mmkv } from '@lib/storage/MMKV'\nimport { cleanWhifReplyText, processWhifModelReply } from '@lib/whif/store'\n",
+        guard: 'processWhifModelReply }',
+    },
+    {
+        label: 'อ่านแท็กสถานะตอนเซฟคำตอบ',
+        from: 'updateSwipe(generation.swipeId, generation.text, {',
+        to: 'updateSwipe(generation.swipeId, processWhifModelReply(generation.chatId, generation.text), {',
+        guard: 'processWhifModelReply(generation.chatId',
+    },
+    {
+        label: 'ตัดแท็กออกจากข้อความแจ้งเตือน',
+        from: '                text: generation.text,',
+        to: '                text: cleanWhifReplyText(generation.text),',
+        guard: 'cleanWhifReplyText(generation.text)',
+    },
+])
+
+patchFile('screens/CharacterEditorScreen.tsx', [
+    {
+        label: 'import WhifTraitCard',
+        from: "import { Theme } from '@lib/theme/ThemeManager'\n",
+        to: "import { Theme } from '@lib/theme/ThemeManager'\nimport WhifTraitCard from '@lib/whif/WhifTraitCard'\n",
+        guard: 'import WhifTraitCard',
+    },
+    {
+        label: 'วางการ์ดสุ่มนิสัย',
+        from: 'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>',
+        to: 'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>\n                        <WhifTraitCard\n                            characterId={characterId}\n                            card={cardDraft}\n                            onChange={updateCardDraft}\n                        />',
+        guard: '<WhifTraitCard',
+    },
+])
+
+// ---- ชื่อแอป / package / SDK ----
+const configPath = ['app.config.ts', 'app.config.js', 'app.config.mjs']
+    .map((f) => path.join(upstreamRoot, f))
+    .find((p) => fs.existsSync(p))
+if (configPath) {
+    let cfg = fs.readFileSync(configPath, 'utf8')
+    const before = cfg
+    const appName = process.env.APP_NAME || 'Whif AI'
+    const appPackage = process.env.APP_PACKAGE || 'com.whifai.chat'
+    const minSdk = Number(process.env.MIN_SDK || 34)
+    const compileSdk = Number(process.env.COMPILE_SDK || 37)
+    const targetSdk = Number(process.env.TARGET_SDK || 37)
+
+    cfg = cfg
+        .split("'com.Vali98.ChatterUIDev'").join("'" + appPackage + ".dev'")
+        .split("'com.Vali98.ChatterUI'").join("'" + appPackage + "'")
+        .split("IS_DEV ? 'ChatterUI (DEV)' : 'ChatterUI'").join("IS_DEV ? '" + appName + " (DEV)' : '" + appName + "'")
+
+    if (!cfg.includes('minSdkVersion: ' + minSdk) && cfg.includes('largeHeap: true,')) {
+        cfg = cfg.split('largeHeap: true,').join(
+            'largeHeap: true,\n                        minSdkVersion: ' + minSdk + ',\n                        compileSdkVersion: ' + compileSdk + ',\n                        targetSdkVersion: ' + targetSdk + ','
+        )
+    }
+    if (cfg === before) console.warn('[WARN] ไม่พบข้อความชื่อแอป/package ใน ' + configPath + ' ชื่อแอปอาจยังเป็น ChatterUI')
+    fs.writeFileSync(configPath, cfg, 'utf8')
+    console.log('[OK] Customized ' + path.basename(configPath))
+} else {
+    console.warn('[WARN] ไม่พบ app.config.* ข้ามการตั้งชื่อแอป')
+}
+
+console.log('[DONE] Whif AI patch completed.')
