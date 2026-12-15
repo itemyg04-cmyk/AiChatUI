@@ -660,11 +660,14 @@ export type ScenePromptInput = {
     tone: WhifTone
     dialoguePct: WhifDialoguePct
     choicesEnabled: boolean
+    /** static = ส่วนที่แทบไม่เปลี่ยน (ต่อท้าย description) / tail = ค่าสถานะที่เปลี่ยนทุกเทิร์น (แทรกท้ายแชท) */
+    part?: 'static' | 'tail'
 }
 
 /** บล็อกพรอมต์ที่ต่อท้าย description ของตัวละครตอนสร้างข้อความ */
 export function buildScenePromptText(p: ScenePromptInput): string {
     const lines: string[] = []
+    const tailLines: string[] = []
 
     const personaBits = [p.ageText, p.traits.length > 0 ? 'นิสัย ' + p.traits.join(', ') : '']
         .filter(Boolean)
@@ -686,11 +689,11 @@ export function buildScenePromptText(p: ScenePromptInput): string {
         }
     }
 
-    lines.push(
+    tailLines.push(
         '[ความรู้สึกของ ' + p.characterName + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(p.values) + (personaBits ? ' | ' + personaBits : '') + ' | ' + adultNote + ']'
     )
     for (const g of p.guests) {
-        lines.push('[ความรู้สึกของ ' + g.name + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(g.values) + ']')
+        tailLines.push('[ความรู้สึกของ ' + g.name + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(g.values) + ']')
     }
 
     lines.push(
@@ -722,6 +725,7 @@ export function buildScenePromptText(p: ScenePromptInput): string {
     tagParts.push('ห้ามอธิบายแท็ก')
     lines.push('[' + tagParts.join(' ') + ']')
 
+    if (p.part === 'tail') return tailLines.join('\\n')
     return lines.join('\\n')
 }
 `)
@@ -905,7 +909,7 @@ type WhifStore = {
     resetStatus: (chatId: string | number, who: WhifActorId, mainId?: string | number) => void
     applyReplyTags: (chatId: string | number, rawText: string) => string
     runSceneAutoTune: (chatId: string | number) => WhifTunePreset
-    buildScenePrompt: (chatId: string | number, characterName?: string, characterId?: string | number) => string
+    buildScenePrompt: (chatId: string | number, characterName?: string, characterId?: string | number, part?: 'static' | 'tail') => string
 }
 
 const computeTuneFor = (guestCount: number): WhifTunePreset => {
@@ -1136,7 +1140,7 @@ export const useWhifStore = create<WhifStore>()(
                     return preset
                 },
 
-                buildScenePrompt: (chatId, characterName = 'ตัวละคร', characterId) => {
+                buildScenePrompt: (chatId, characterName = 'ตัวละคร', characterId, part) => {
                     const safeChat = String(chatId ?? 'default-chat')
                     const state = get()
                     const persona = characterId !== undefined ? state.personas[String(characterId)] : undefined
@@ -1151,6 +1155,7 @@ export const useWhifStore = create<WhifStore>()(
                         tone: room.tone,
                         dialoguePct: room.dialoguePct,
                         choicesEnabled: room.choicesEnabled,
+                        part,
                     })
                 },
             }
@@ -1193,6 +1198,13 @@ export function processWhifModelReply(chatId: string | number, rawText: string):
     }
 }
 
+let whifTail = ''
+
+/** ข้อความสถานะล่าสุดที่ ContextBuilder จะต่อท้ายข้อความผู้ใช้ล่าสุด */
+export function getWhifTailText(): string {
+    return whifTail
+}
+
 /** ต่อบล็อกสถานะท้าย description ของสำเนาตัวละครที่ใช้สร้าง prompt (ไม่แก้ข้อมูลที่เซฟในฐานข้อมูล) */
 export function withWhifScene<T>(chatId: number | string, character: T): T {
     try {
@@ -1201,12 +1213,16 @@ export function withWhifScene<T>(chatId: number | string, character: T): T {
         const store = useWhifStore.getState()
         const name = String(c.name ?? 'ตัวละคร')
         store.ensureRoom(chatId, c.id, name)
-        const sceneBlock = store.buildScenePrompt(chatId, name, c.id)
+        // ส่วน static อยู่ท้าย description (ไม่เปลี่ยนทุกเทิร์น แคช KV ใช้ซ้ำได้)
+        const sceneBlock = store.buildScenePrompt(chatId, name, c.id, 'static')
+        // ส่วน tail (ค่าสถานะ + director) เปลี่ยนทุกเทิร์น จึงแยกไปแทรกท้ายข้อความผู้ใช้ล่าสุดแทน
+        const tailScene = store.buildScenePrompt(chatId, name, c.id, 'tail')
         const directorBlock = buildDirectorBlock(chatId, name, store.rooms[String(chatId ?? 'default-chat')]?.values)
-        const block = directorBlock ? sceneBlock + '\\n' + directorBlock : sceneBlock
+        whifTail = directorBlock ? tailScene + '\\n' + directorBlock : tailScene
         const desc = typeof c.description === 'string' ? c.description : ''
-        return { ...c, description: desc ? desc + '\\n\\n' + block : block } as T
+        return { ...c, description: desc ? desc + '\\n\\n' + sceneBlock : sceneBlock } as T
     } catch {
+        whifTail = ''
         return character
     }
 }
@@ -2278,6 +2294,27 @@ patchFile('lib/engine/generation/inputs.ts', [
         regex: /( +)localConfig: (copyInputs\([A-Za-z.]+\.getState\(\)\.config\)),/,
         to: (indent, expr) => indent + 'localConfig: applyWhifConfigTune(chatId, ' + expr + '),',
         guard: 'applyWhifConfigTune(chatId',
+    },
+])
+
+patchFile('lib/engine/API/ContextBuilder.ts', [
+    {
+        label: 'import whif tail',
+        from: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\n",
+        to: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\nimport { getWhifTailText } from '@lib/whif/store'\n",
+        guard: 'getWhifTailText } from',
+    },
+    {
+        label: 'หาข้อความผู้ใช้ล่าสุด',
+        from: '    const contextMessages: ContextMessage[] = []\n',
+        to: '    const contextMessages: ContextMessage[] = []\n    const whifLastUserId = [...messages].reverse().find((m) => m.is_user)?.id\n    const whifTail = getWhifTailText()\n',
+        guard: 'whifLastUserId =',
+    },
+    {
+        label: 'ต่อสถานะท้ายข้อความผู้ใช้ล่าสุด',
+        from: 'replaceMacros(`${timestamp}${name}${reasoning}${swipe.swipe}`, params.macros),',
+        to: "replaceMacros(\n                `${timestamp}${name}${reasoning}${swipe.swipe}${message.id === whifLastUserId && whifTail ? '\\n\\n' + whifTail : ''}`,\n                params.macros\n            ),",
+        guard: 'whifLastUserId && whifTail',
     },
 ])
 
