@@ -1216,27 +1216,41 @@ export function processWhifModelReply(chatId: string | number, rawText: string):
 
 let whifTail = ''
 let whifMainName = ''
+let whifTailScene = ''
+let whifDirector = ''
 let whifGuests: { name: string; terms: string[] }[] = []
 
 /** ตัดวรรณยุกต์/ไม้ไต่คู้/การันต์และช่องว่าง เพื่อให้จับชื่อได้แม้พิมพ์ไม่ตรงเป๊ะ (เช่น เฟย กับ เฟย์) */
 const normThai = (t: string) => String(t ?? '').toLowerCase().replace(/[็-์]/g, '').replace(/ /g, '')
 
-/** ข้อความสถานะล่าสุดที่ ContextBuilder จะต่อท้ายข้อความผู้ใช้ล่าสุด (ถ้าข้อความเอ่ยถึงผู้ร่วมฉาก ทั้งชื่อและคำเรียกความสัมพันธ์ จะเพิ่มคำสั่งให้คนนั้นตอบเอง) */
+/** ข้อความสถานะล่าสุดที่ ContextBuilder จะต่อท้ายข้อความผู้ใช้ล่าสุด ถ้าข้อความเอ่ยถึงผู้ร่วมฉาก (ชื่อหรือคำเรียกความสัมพันธ์) จะตัดคำสั่งให้ตัวหลักริเริ่มเรื่องเอง แล้วใส่คำสั่งให้ผู้ร่วมฉากตอบก่อนไว้ท้ายสุด */
 export function getWhifTailText(userText?: string): string {
     if (!whifTail) return ''
     const text = normThai(String(userText ?? ''))
     const hitNames = whifGuests.filter((g) => g.terms.some((t) => t.length >= 2 && text.includes(t))).map((g) => g.name)
+    if (hitNames.length === 0) return '\\n\\n' + whifTail
+    const director = whifDirector
+        .split('\\n')
+        .filter((l) => !l.startsWith('[นิสัยริเริ่ม') && !l.startsWith('[เริ่มสิ่งนี้ในคำตอบนี้'))
+        .join('\\n')
+    const who = hitNames.join(', ')
     const hint =
-        hitNames.length > 0
-            ? '[ข้อความล่าสุดเอ่ยถึง ' +
-              hitNames.join(', ') +
-              ' ในเทิร์นนี้ให้ ' +
-              hitNames.join(', ') +
-              ' มีบทพูดและท่าทางของตัวเองเป็นย่อหน้าแยก ขึ้นต้นด้วยชื่อคนนั้น ห้ามให้ ' +
-              whifMainName +
-              ' พูดหรืออธิบายความรู้สึกแทน]\\n'
-            : ''
-    return '\\n\\n' + hint + whifTail
+        '[เทิร์นนี้ผู้ใช้พูดถึงหรือพูดกับ ' +
+        who +
+        ' ให้ ' +
+        who +
+        ' เป็นคนตอบก่อน ย่อหน้าแรกเขียนบทพูดและท่าทางของ ' +
+        who +
+        ' เองตามนิสัยและความรู้สึกของเขา ไม่ใช่ ' +
+        whifMainName +
+        ' เล่าแทน จากนั้น ' +
+        whifMainName +
+        ' ตอบสั้นๆ ไม่เกิน 1 ย่อหน้า ห้าม ' +
+        whifMainName +
+        ' ตัดสินใจหรือพูดแทน ' +
+        who +
+        ']'
+    return '\\n\\n' + [whifTailScene, director, hint].filter(Boolean).join('\\n')
 }
 
 /** ต่อบล็อกสถานะท้าย description ของสำเนาตัวละครที่ใช้สร้าง prompt (ไม่แก้ข้อมูลที่เซฟในฐานข้อมูล) */
@@ -1253,6 +1267,8 @@ export function withWhifScene<T>(chatId: number | string, character: T): T {
         const tailScene = store.buildScenePrompt(chatId, name, c.id, 'tail')
         const directorBlock = buildDirectorBlock(chatId, name, store.rooms[String(chatId ?? 'default-chat')]?.values)
         whifTail = directorBlock ? tailScene + '\\n' + directorBlock : tailScene
+        whifTailScene = tailScene
+        whifDirector = directorBlock
         whifMainName = name
         whifGuests = (store.rooms[String(chatId ?? 'default-chat')]?.guests ?? []).map((g) => ({
             name: g.name,
