@@ -84,9 +84,6 @@ jobs:
           APP_PACKAGE: ${{ env.APP_PACKAGE }}
         run: node scripts/apply-whif-app.mjs upstream
 
-      - name: Apply Whif AI story library (600 events + 18+ switch)   # <-- เพิ่มใหม่
-        run: node scripts/apply-whif-story.mjs upstream               # <-- เพิ่มใหม่
-
       - name: Typecheck Whif AI modules and patched files
         working-directory: upstream
         run: |
