@@ -1203,4 +1203,37 @@ for (const modelFile of findSourceFiles(
     ])
 }
 
+// 9) Customize app config (app.config.js or app/config.js) safely
+const configCandidates = [
+    path.join(upstreamRoot, 'app.config.js'),
+    path.join(upstreamRoot, 'app', 'config.js'),
+]
+const foundConfig = configCandidates.find((p) => fs.existsSync(p))
+if (foundConfig) {
+    let cfg = fs.readFileSync(foundConfig, 'utf8')
+    const appName = process.env.APP_NAME || 'Whif AI'
+    const appPackage = process.env.APP_PACKAGE || 'com.whifai.chat'
+    const minSdk = Number(process.env.MIN_SDK || 34)
+    const compileSdk = Number(process.env.COMPILE_SDK || 37)
+    const targetSdk = Number(process.env.TARGET_SDK || 37)
+
+    cfg = cfg
+        .split("'com.Vali98.ChatterUIDev'")
+        .join(`'${appPackage}.dev'`)
+        .split("'com.Vali98.ChatterUI'")
+        .join(`'${appPackage}'`)
+        .split("IS_DEV ? 'ChatterUI (DEV)' : 'ChatterUI'")
+        .join(`IS_DEV ? '${appName} (DEV)' : '${appName}'`)
+
+    if (!cfg.includes(`minSdkVersion: ${minSdk}`) && cfg.includes('largeHeap: true,')) {
+        cfg = cfg
+            .split('largeHeap: true,')
+            .join(
+                `largeHeap: true,\n                        minSdkVersion: ${minSdk},\n                        compileSdkVersion: ${compileSdk},\n                        targetSdkVersion: ${targetSdk},`
+            )
+    }
+    fs.writeFileSync(foundConfig, cfg, 'utf8')
+    console.log(`[OK] Customized ${path.relative(upstreamRoot, foundConfig)}`)
+}
+
 console.log('[DONE] Whif AI app patch completed cleanly.')
