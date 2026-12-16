@@ -45,8 +45,29 @@ function toBase64(bytes: Uint8Array): string {
 
 const SEARCH_HOSTS = ['https://gateway.chub.ai/search', 'https://api.chub.ai/search']
 
+// Chub อยู่หลัง Cloudflare: คำขอที่ไม่มี header แบบเบราว์เซอร์ (React Native ส่ง okhttp เฉยๆ) มักโดน 403
+const BROWSER_HEADERS: Record<string, string> = {
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+    Accept: 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    Origin: 'https://chub.ai',
+    Referer: 'https://chub.ai/',
+}
+
+async function describeFailure(host: string, res: Response): Promise<string> {
+    let body = ''
+    try {
+        body = (await res.text()).replace(/\s+/g, ' ').trim().slice(0, 80)
+    } catch {
+        body = ''
+    }
+    const name = host.replace('https://', '').split('/')[0]
+    return name + ' HTTP ' + res.status + (body ? ' (' + body + ')' : '')
+}
+
 async function chubSearch(query: string, page: number, sort: SortKey, nsfw: boolean): Promise<Hit[]> {
-    const qs = [
+    const base = [
         'search=' + encodeURIComponent(query),
         'first=20',
         'page=' + page,
@@ -54,38 +75,42 @@ async function chubSearch(query: string, page: number, sort: SortKey, nsfw: bool
         'sort=' + sort,
         'asc=false',
         'nsfw=' + (nsfw ? 'true' : 'false'),
-        'nsfl=true',
-        'include_forks=true',
-        'min_tokens=0',
-        'venus=true',
-        'chub=true',
-    ].join('&')
-    let lastError = ''
-    for (const host of SEARCH_HOSTS) {
-        try {
-            const res = await fetch(host + '?' + qs)
-            if (!res.ok) {
-                lastError = host + ' ตอบกลับ HTTP ' + res.status
-                continue
+        'nsfl=' + (nsfw ? 'true' : 'false'),
+    ]
+    // ชุดพารามิเตอร์เต็ม และชุดเรียบง่าย (กันกรณีเซิร์ฟเวอร์ไม่รับพารามิเตอร์พิเศษ)
+    const variants = [
+        base.concat(['include_forks=true', 'min_tokens=0', 'venus=true', 'chub=true']).join('&'),
+        base.join('&'),
+    ]
+    const errors: string[] = []
+    for (const qs of variants) {
+        for (const host of SEARCH_HOSTS) {
+            try {
+                const res = await fetch(host + '?' + qs, { headers: BROWSER_HEADERS })
+                if (!res.ok) {
+                    errors.push(await describeFailure(host, res))
+                    continue
+                }
+                const json: any = await res.json()
+                const nodes: any[] = json?.data?.nodes ?? json?.nodes ?? []
+                return nodes
+                    .filter((n) => n && n.fullPath)
+                    .map((n) => ({
+                        id: String(n.fullPath),
+                        name: String(n.name ?? n.fullPath),
+                        tagline: String(n.tagline ?? ''),
+                        tags: Array.isArray(n.topics) ? n.topics.map(String) : [],
+                        image: String(n.avatar_url ?? n.max_res_url ?? ''),
+                        tokens: Number(n.nTokens ?? n.n_tokens ?? 0),
+                        stars: Number(n.starCount ?? n.star_count ?? 0),
+                    }))
+            } catch (error) {
+                errors.push(host.replace('https://', '').split('/')[0] + ': ' + String(error))
             }
-            const json: any = await res.json()
-            const nodes: any[] = json?.data?.nodes ?? json?.nodes ?? []
-            return nodes
-                .filter((n) => n && n.fullPath)
-                .map((n) => ({
-                    id: String(n.fullPath),
-                    name: String(n.name ?? n.fullPath),
-                    tagline: String(n.tagline ?? ''),
-                    tags: Array.isArray(n.topics) ? n.topics.map(String) : [],
-                    image: String(n.avatar_url ?? n.max_res_url ?? ''),
-                    tokens: Number(n.nTokens ?? n.n_tokens ?? 0),
-                    stars: Number(n.starCount ?? n.star_count ?? 0),
-                }))
-        } catch (error) {
-            lastError = host + ': ' + String(error)
         }
     }
-    throw new Error(lastError || 'ค้นหาไม่สำเร็จ')
+    const unique = errors.filter((e, i) => errors.indexOf(e) === i)
+    throw new Error('ค้นหาไม่สำเร็จ: ' + (unique.join(' | ') || 'ไม่ทราบสาเหตุ'))
 }
 
 function utf8Decode(bytes: Uint8Array): string {
@@ -130,13 +155,35 @@ async function importBytes(bytes: Uint8Array): Promise<void> {
 }
 
 async function importChub(fullPath: string): Promise<void> {
-    const res = await fetch('https://api.chub.ai/api/characters/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ format: 'tavern', fullPath, version: 'main' }),
-    })
-    if (!res.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ (HTTP ' + res.status + ')')
-    await importBytes(new Uint8Array(await res.arrayBuffer()))
+    const errors: string[] = []
+    try {
+        const res = await fetch('https://api.chub.ai/api/characters/download', {
+            method: 'POST',
+            headers: { ...BROWSER_HEADERS, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ format: 'tavern', fullPath, version: 'main' }),
+        })
+        if (res.ok) {
+            await importBytes(new Uint8Array(await res.arrayBuffer()))
+            return
+        }
+        errors.push(await describeFailure('https://api.chub.ai', res))
+    } catch (e) {
+        errors.push(String(e instanceof Error ? e.message : e))
+    }
+    // สำรอง: ไฟล์การ์ด PNG บน CDN รูปภาพของ Chub (ไม่ผ่าน API)
+    try {
+        const res = await fetch('https://avatars.charhub.io/avatars/' + fullPath + '/chara_card_v2.png', {
+            headers: BROWSER_HEADERS,
+        })
+        if (res.ok) {
+            await importBytes(new Uint8Array(await res.arrayBuffer()))
+            return
+        }
+        errors.push(await describeFailure('https://avatars.charhub.io', res))
+    } catch (e) {
+        errors.push(String(e instanceof Error ? e.message : e))
+    }
+    throw new Error('ดาวน์โหลดไม่สำเร็จ: ' + errors.join(' | '))
 }
 
 async function importFromLink(link: string): Promise<void> {
@@ -144,7 +191,7 @@ async function importFromLink(link: string): Promise<void> {
     const m = /(?:chub\.ai|charhub\.io)\/characters\/([^\s?#]+)/i.exec(url)
     if (m) return importChub(m[1].replace(/\/+$/, ''))
     if (!/^https?:\/\//i.test(url)) throw new Error('ลิงก์ไม่ถูกต้อง')
-    const res = await fetch(url)
+    const res = await fetch(url, { headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'] } })
     if (!res.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ (HTTP ' + res.status + ')')
     await importBytes(new Uint8Array(await res.arrayBuffer()))
 }
