@@ -14,7 +14,7 @@ function writeFile(relPath, text) {
 // คัดลอกคลังเหตุการณ์/ตัวควบคุมเรื่อง (storyIdeas, ideas*.ts, storyLibrary, storyDirector) จาก scripts/whif-story/
 function copyStoryData() {
     const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'whif-story')
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts'))
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'))
     if (files.length === 0) throw new Error('ไม่พบไฟล์ใน ' + dir)
     for (const f of files) writeFile('lib/whif/' + f, fs.readFileSync(path.join(dir, f), 'utf8'))
 }
@@ -47,6 +47,40 @@ function patchFile(relPath, steps) {
     }
     fs.writeFileSync(absPath, content, 'utf8')
 }
+
+// ปุ่ม "ค้นหาตัวละครออนไลน์" ในเมนูเพิ่มตัวละคร (หน้ารายชื่อตัวละคร)
+patchFile('screens/CharacterListScreen/CharacterNewMenu.tsx', [
+    {
+        label: 'import react state',
+        from: "import type { RefObject } from 'react'\n",
+        to: "import { useState, type RefObject } from 'react'\n",
+        guard: 'useState, type RefObject',
+    },
+    {
+        label: 'import char browser',
+        from: "import { Logger } from '@lib/state/Logger'\n",
+        to: "import { Logger } from '@lib/state/Logger'\nimport WhifCharBrowser from '@lib/whif/whifCharBrowser'\n",
+        guard: 'whifCharBrowser',
+    },
+    {
+        label: 'browser state',
+        from: '    const inputRef = useBottomSheetRef()\n',
+        to: '    const inputRef = useBottomSheetRef()\n    const [browserOpen, setBrowserOpen] = useState(false)\n',
+        guard: 'setBrowserOpen',
+    },
+    {
+        label: 'browser modal',
+        from: '            <ContextMenu placement="bottom">\n',
+        to: '            <WhifCharBrowser visible={browserOpen} onClose={() => setBrowserOpen(false)} />\n\n            <ContextMenu placement="bottom">\n',
+        guard: '<WhifCharBrowser',
+    },
+    {
+        label: 'browser button',
+        from: "                    <ContextMenu.Button\n                        label={t('character.list.actions.createCharacter')}\n",
+        to: "                    <ContextMenu.Button\n                        label=\"ค้นหาตัวละครออนไลน์\"\n                        onPress={() => setBrowserOpen(true)}\n                        icon=\"download\"\n                    />\n                    <ContextMenu.Button\n                        label={t('character.list.actions.createCharacter')}\n",
+        guard: 'ค้นหาตัวละครออนไลน์',
+    },
+])
 
 writeFile('lib/whif/types.ts', `// ค่าอารมณ์ 6 ค่าแบบ WHIF: affection, obsession, trust, fondness, aversion, fear
 export const WHIF_STATUS_KEYS = [
