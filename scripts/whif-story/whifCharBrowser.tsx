@@ -1,0 +1,404 @@
+// ค้นหาตัวละครจากเว็บแล้วนำเข้าเป็นการ์ดในเครื่อง (ตอนนี้รองรับ Chub.ai + นำเข้าจากลิงก์)
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, FlatList, Image, Modal, Pressable, StatusBar, Text, TextInput, View } from 'react-native'
+
+import { Characters } from '@lib/state/characters'
+import { characterCardV2Schema } from '@lib/state/characters/schema'
+import { Logger } from '@lib/state/Logger'
+import { FileUtils, writeBase64File } from '@lib/utils/File'
+
+type Hit = {
+    id: string
+    name: string
+    tagline: string
+    tags: string[]
+    image: string
+    tokens: number
+    stars: number
+}
+
+type SortKey = 'download_count' | 'created_at' | 'star_count'
+
+const SORTS: { key: SortKey; label: string }[] = [
+    { key: 'download_count', label: 'ยอดนิยม' },
+    { key: 'created_at', label: 'ใหม่ล่าสุด' },
+    { key: 'star_count', label: 'ดาวมากสุด' },
+]
+
+// ซ่อนการ์ดที่ระบุชัดว่าเป็นตัวละครเด็ก/ผู้เยาว์ออกจากผลค้นหา (เทียบทีละคำเต็ม ไม่ซ่อนคำที่บังเอิญเหมือน เช่น infantry หรือ lolita)
+const BLOCKED_REGEX = /\b(loli|lolicon|shota|shotacon|underage|under age|pedo|pedophile|toddler|infant|preteen|pre-teen|kindergarten)\b/
+// คำกำกวมอย่าง child/minor ซ่อนเฉพาะเมื่อเป็นแท็กเต็ม ๆ (ไม่ซ่อนคำอย่าง childhood friend)
+const BLOCKED_TAGS = ['child', 'children', 'kid', 'kids', 'minor', 'minors', 'cub', 'elementary school']
+
+const isBlocked = (hit: Hit) => {
+    const text = (hit.name + ' ' + hit.tagline + ' ' + hit.tags.join(' ')).toLowerCase()
+    if (BLOCKED_REGEX.test(text)) return true
+    return hit.tags.some((t) => BLOCKED_TAGS.includes(t.trim().toLowerCase()))
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function toBase64(bytes: Uint8Array): string {
+    const parts: string[] = []
+    for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i]
+        const b = i + 1 < bytes.length ? bytes[i + 1] : 0
+        const c = i + 2 < bytes.length ? bytes[i + 2] : 0
+        parts.push(
+            B64[a >> 2] +
+                B64[((a & 3) << 4) | (b >> 4)] +
+                (i + 1 < bytes.length ? B64[((b & 15) << 2) | (c >> 6)] : '=') +
+                (i + 2 < bytes.length ? B64[c & 63] : '=')
+        )
+    }
+    return parts.join('')
+}
+
+const SEARCH_HOSTS = ['https://gateway.chub.ai/search', 'https://api.chub.ai/search']
+
+async function chubSearch(query: string, page: number, sort: SortKey, nsfw: boolean): Promise<Hit[]> {
+    const qs = [
+        'search=' + encodeURIComponent(query),
+        'first=20',
+        'page=' + page,
+        'namespace=characters',
+        'sort=' + sort,
+        'asc=false',
+        'nsfw=' + (nsfw ? 'true' : 'false'),
+        'nsfl=false',
+        'include_forks=false',
+        'min_tokens=100',
+        'venus=true',
+        'chub=true',
+    ].join('&')
+    let lastError = ''
+    for (const host of SEARCH_HOSTS) {
+        try {
+            const res = await fetch(host + '?' + qs)
+            if (!res.ok) {
+                lastError = host + ' ตอบกลับ HTTP ' + res.status
+                continue
+            }
+            const json: any = await res.json()
+            const nodes: any[] = json?.data?.nodes ?? json?.nodes ?? []
+            return nodes
+                .filter((n) => n && n.fullPath)
+                .map((n) => ({
+                    id: String(n.fullPath),
+                    name: String(n.name ?? n.fullPath),
+                    tagline: String(n.tagline ?? ''),
+                    tags: Array.isArray(n.topics) ? n.topics.map(String) : [],
+                    image: String(n.avatar_url ?? n.max_res_url ?? ''),
+                    tokens: Number(n.nTokens ?? n.n_tokens ?? 0),
+                    stars: Number(n.starCount ?? n.star_count ?? 0),
+                }))
+        } catch (error) {
+            lastError = host + ': ' + String(error)
+        }
+    }
+    throw new Error(lastError || 'ค้นหาไม่สำเร็จ')
+}
+
+function utf8Decode(bytes: Uint8Array): string {
+    let out = ''
+    let i = 0
+    while (i < bytes.length) {
+        const c = bytes[i++]
+        if (c < 0x80) {
+            out += String.fromCharCode(c)
+        } else if (c < 0xe0) {
+            out += String.fromCharCode(((c & 0x1f) << 6) | (bytes[i++] & 0x3f))
+        } else if (c < 0xf0) {
+            out += String.fromCharCode(((c & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f))
+        } else {
+            const cp = ((c & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)
+            const u = cp - 0x10000
+            out += String.fromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff))
+        }
+    }
+    return out
+}
+
+// รับไบต์ของการ์ด (PNG ที่ฝังข้อมูลการ์ด หรือ JSON) แล้วสร้างการ์ดในเครื่อง
+async function importBytes(bytes: Uint8Array): Promise<void> {
+    if (bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
+        const path = FileUtils.getCacheDir('whif_import_' + Date.now() + '.png')
+        await writeBase64File(path, toBase64(bytes))
+        const result = await Characters.actions.importCardImage(path)
+        if (!result.success) throw result.error
+        return
+    }
+    let data: unknown
+    try {
+        data = JSON.parse(utf8Decode(bytes))
+    } catch {
+        throw new Error('ไฟล์ที่ได้ไม่ใช่การ์ดตัวละคร (ไม่ใช่ PNG หรือ JSON)')
+    }
+    const parsed = characterCardV2Schema.safeParse(data)
+    if (!parsed.success) throw new Error('รูปแบบการ์ดไม่รองรับ (ต้องเป็นการ์ด V2)')
+    const id = await Characters.actions.createCard(parsed.data)
+    if (id === undefined) throw new Error('สร้างการ์ดไม่สำเร็จ')
+}
+
+async function importChub(fullPath: string): Promise<void> {
+    const res = await fetch('https://api.chub.ai/api/characters/download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'tavern', fullPath, version: 'main' }),
+    })
+    if (!res.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ (HTTP ' + res.status + ')')
+    await importBytes(new Uint8Array(await res.arrayBuffer()))
+}
+
+async function importFromLink(link: string): Promise<void> {
+    const url = link.trim()
+    const m = /(?:chub\.ai|charhub\.io)\/characters\/([^\s?#]+)/i.exec(url)
+    if (m) return importChub(m[1].replace(/\/+$/, ''))
+    if (!/^https?:\/\//i.test(url)) throw new Error('ลิงก์ไม่ถูกต้อง')
+    const res = await fetch(url)
+    if (!res.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ (HTTP ' + res.status + ')')
+    await importBytes(new Uint8Array(await res.arrayBuffer()))
+}
+
+const chip = (active: boolean) => ({
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    backgroundColor: active ? '#4f46e5' : '#1e293b',
+    borderWidth: 1,
+    borderColor: active ? '#818cf8' : '#334155',
+})
+
+type Props = { visible: boolean; onClose: () => void }
+
+const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
+    const [query, setQuery] = useState('')
+    const [sort, setSort] = useState<SortKey>('download_count')
+    const [nsfw, setNsfw] = useState(true)
+    const [hits, setHits] = useState<Hit[]>([])
+    const [page, setPage] = useState(1)
+    const [loading, setLoading] = useState(false)
+    const [error, setError] = useState('')
+    const [busyId, setBusyId] = useState('')
+    const [doneIds, setDoneIds] = useState<string[]>([])
+    const [link, setLink] = useState('')
+    const loadedOnce = useRef(false)
+
+    const run = useCallback(
+        async (nextPage: number, replace: boolean, q: string, s: SortKey, n: boolean) => {
+            setLoading(true)
+            setError('')
+            try {
+                const found = (await chubSearch(q.trim(), nextPage, s, n)).filter((h) => !isBlocked(h))
+                setHits((prev) => (replace ? found : [...prev, ...found]))
+                setPage(nextPage)
+            } catch (e) {
+                setError(String(e instanceof Error ? e.message : e))
+            } finally {
+                setLoading(false)
+            }
+        },
+        []
+    )
+
+    useEffect(() => {
+        if (visible && !loadedOnce.current) {
+            loadedOnce.current = true
+            run(1, true, '', 'download_count', true)
+        }
+    }, [visible, run])
+
+    const search = (s: SortKey = sort, n: boolean = nsfw) => run(1, true, query, s, n)
+
+    const doImport = async (hit: Hit) => {
+        if (busyId) return
+        setBusyId(hit.id)
+        try {
+            await importChub(hit.id)
+            setDoneIds((prev) => [...prev, hit.id])
+            Logger.infoToast('เพิ่มตัวละคร "' + hit.name + '" แล้ว')
+        } catch (e) {
+            Logger.errorToast('นำเข้าไม่สำเร็จ: ' + String(e instanceof Error ? e.message : e))
+        } finally {
+            setBusyId('')
+        }
+    }
+
+    const doImportLink = async () => {
+        if (busyId || !link.trim()) return
+        setBusyId('link')
+        try {
+            await importFromLink(link)
+            setLink('')
+            Logger.infoToast('เพิ่มตัวละครจากลิงก์แล้ว')
+        } catch (e) {
+            Logger.errorToast('นำเข้าไม่สำเร็จ: ' + String(e instanceof Error ? e.message : e))
+        } finally {
+            setBusyId('')
+        }
+    }
+
+    return (
+        <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+            <View style={{ flex: 1, backgroundColor: '#0f172a', paddingTop: (StatusBar.currentHeight ?? 24) + 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: 8 }}>
+                    <Text style={{ flex: 1, color: '#f8fafc', fontSize: 18, fontWeight: '800' }}>ค้นหาตัวละครออนไลน์ (Chub.ai)</Text>
+                    <Pressable onPress={onClose} style={chip(false)}>
+                        <Text style={{ color: '#e2e8f0', fontWeight: '700' }}>ปิด</Text>
+                    </Pressable>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14 }}>
+                    <TextInput
+                        value={query}
+                        onChangeText={setQuery}
+                        onSubmitEditing={() => search()}
+                        placeholder="ชื่อ หรือคีย์เวิร์ด (อังกฤษได้ผลดีสุด)"
+                        placeholderTextColor="#64748b"
+                        returnKeyType="search"
+                        style={{
+                            flex: 1,
+                            color: '#f8fafc',
+                            backgroundColor: '#1e293b',
+                            borderRadius: 10,
+                            paddingHorizontal: 12,
+                            borderWidth: 1,
+                            borderColor: '#334155',
+                        }}
+                    />
+                    <Pressable onPress={() => search()} style={[chip(true), { justifyContent: 'center' }]}>
+                        <Text style={{ color: '#fff', fontWeight: '800' }}>ค้นหา</Text>
+                    </Pressable>
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
+                    {SORTS.map((s) => (
+                        <Pressable
+                            key={s.key}
+                            onPress={() => {
+                                setSort(s.key)
+                                search(s.key, nsfw)
+                            }}
+                            style={chip(sort === s.key)}>
+                            <Text style={{ color: '#f1f5f9', fontSize: 12 }}>{s.label}</Text>
+                        </Pressable>
+                    ))}
+                    <Pressable
+                        onPress={() => {
+                            setNsfw(!nsfw)
+                            search(sort, !nsfw)
+                        }}
+                        style={chip(nsfw)}>
+                        <Text style={{ color: '#f1f5f9', fontSize: 12 }}>{nsfw ? '18+ เปิด' : '18+ ปิด'}</Text>
+                    </Pressable>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
+                    <TextInput
+                        value={link}
+                        onChangeText={setLink}
+                        placeholder="หรือวางลิงก์ chub.ai / ลิงก์ไฟล์การ์ด .png .json"
+                        placeholderTextColor="#64748b"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{
+                            flex: 1,
+                            color: '#f8fafc',
+                            backgroundColor: '#1e293b',
+                            borderRadius: 10,
+                            paddingHorizontal: 12,
+                            borderWidth: 1,
+                            borderColor: '#334155',
+                        }}
+                    />
+                    <Pressable onPress={doImportLink} style={[chip(false), { justifyContent: 'center' }]}>
+                        {busyId === 'link' ? (
+                            <ActivityIndicator color="#e2e8f0" />
+                        ) : (
+                            <Text style={{ color: '#e2e8f0', fontWeight: '700' }}>นำเข้า</Text>
+                        )}
+                    </Pressable>
+                </View>
+
+                {error !== '' && (
+                    <Text style={{ color: '#fca5a5', fontSize: 12, paddingHorizontal: 14, paddingTop: 8 }}>
+                        ค้นหาไม่สำเร็จ: {error}
+                    </Text>
+                )}
+
+                <FlatList
+                    data={hits}
+                    keyExtractor={(h) => h.id}
+                    contentContainerStyle={{ padding: 14, gap: 10 }}
+                    ListEmptyComponent={
+                        loading ? null : (
+                            <Text style={{ color: '#94a3b8', textAlign: 'center', marginTop: 24 }}>ไม่พบตัวละคร</Text>
+                        )
+                    }
+                    ListFooterComponent={
+                        loading ? (
+                            <ActivityIndicator color="#818cf8" style={{ marginVertical: 16 }} />
+                        ) : hits.length > 0 ? (
+                            <Pressable
+                                onPress={() => run(page + 1, false, query, sort, nsfw)}
+                                style={[chip(false), { alignSelf: 'center', marginVertical: 12 }]}>
+                                <Text style={{ color: '#e2e8f0' }}>โหลดเพิ่ม</Text>
+                            </Pressable>
+                        ) : null
+                    }
+                    renderItem={({ item }) => {
+                        const done = doneIds.includes(item.id)
+                        return (
+                            <View
+                                style={{
+                                    flexDirection: 'row',
+                                    gap: 10,
+                                    backgroundColor: '#1e293b',
+                                    borderRadius: 12,
+                                    padding: 10,
+                                    borderWidth: 1,
+                                    borderColor: '#334155',
+                                }}>
+                                {item.image !== '' ? (
+                                    <Image
+                                        source={{ uri: item.image }}
+                                        style={{ width: 72, height: 72, borderRadius: 10, backgroundColor: '#0f172a' }}
+                                    />
+                                ) : (
+                                    <View style={{ width: 72, height: 72, borderRadius: 10, backgroundColor: '#0f172a' }} />
+                                )}
+                                <View style={{ flex: 1, gap: 3 }}>
+                                    <Text numberOfLines={1} style={{ color: '#f8fafc', fontWeight: '800', fontSize: 15 }}>
+                                        {item.name}
+                                    </Text>
+                                    <Text numberOfLines={2} style={{ color: '#cbd5e1', fontSize: 12 }}>
+                                        {item.tagline}
+                                    </Text>
+                                    <Text numberOfLines={1} style={{ color: '#818cf8', fontSize: 11 }}>
+                                        {item.tags.slice(0, 5).join(' · ')}
+                                    </Text>
+                                    <Text style={{ color: '#64748b', fontSize: 11 }}>
+                                        {item.tokens > 0 ? item.tokens + ' โทเคน' : ''}
+                                        {item.stars > 0 ? '  ★ ' + item.stars : ''}
+                                    </Text>
+                                </View>
+                                <Pressable
+                                    disabled={done || busyId !== ''}
+                                    onPress={() => doImport(item)}
+                                    style={[chip(!done), { alignSelf: 'center', opacity: busyId !== '' && busyId !== item.id ? 0.4 : 1 }]}>
+                                    {busyId === item.id ? (
+                                        <ActivityIndicator color="#fff" />
+                                    ) : (
+                                        <Text style={{ color: '#fff', fontWeight: '800' }}>{done ? 'เพิ่มแล้ว ✓' : 'นำเข้า'}</Text>
+                                    )}
+                                </Pressable>
+                            </View>
+                        )
+                    }}
+                />
+            </View>
+        </Modal>
+    )
+}
+
+export default WhifCharBrowser
