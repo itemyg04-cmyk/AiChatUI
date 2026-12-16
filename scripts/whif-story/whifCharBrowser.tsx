@@ -3,9 +3,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, FlatList, Image, Modal, Pressable, StatusBar, Text, TextInput, View } from 'react-native'
 
 import { Characters } from '@lib/state/characters'
-import { characterCardV2Schema } from '@lib/state/characters/schema'
+import { buildBlankCharacterCard, characterCardV2Schema } from '@lib/state/characters/schema'
 import { Logger } from '@lib/state/Logger'
 import { FileUtils, writeBase64File } from '@lib/utils/File'
+import { extractPngTextChunk } from '@vali98/react-native-png-utils'
+
+import { buildCompactCard, normalizeCard } from './whifCardCompact'
+
+type ImportOpts = { compact: boolean; thai: boolean }
+const CARD_KEYWORDS = ['Description', 'Comment', 'character_card', 'chara', 'ccv3']
 
 type Hit = {
     id: string
@@ -133,13 +139,56 @@ function utf8Decode(bytes: Uint8Array): string {
     return out
 }
 
+// ย่อ/แปลการ์ดตามตัวเลือก แล้วสร้างการ์ดในเครื่อง (imageUri คือไฟล์ PNG ต้นฉบับ ใช้เป็นรูปโปรไฟล์)
+async function createFromJson(json: unknown, opts: ImportOpts, imageUri?: string): Promise<void> {
+    if (opts.compact || opts.thai) {
+        const raw = normalizeCard(json)
+        if (raw) {
+            const built = await buildCompactCard(raw, opts.thai)
+            if (opts.thai && !built.translated) Logger.warnToast('แปลไทยไม่สำเร็จ ใช้ข้อความต้นฉบับแทน')
+            const card = buildBlankCharacterCard(built.name, {
+                description: built.description,
+                personality: built.personality,
+                scenario: built.scenario,
+                first_mes: built.first_mes,
+            })
+            card.data.tags = built.tags
+            const id = await Characters.actions.createCard(card, { imageUri })
+            if (id === undefined) throw new Error('สร้างการ์ดไม่สำเร็จ')
+            return
+        }
+    }
+    if (imageUri) {
+        const result = await Characters.actions.importCardImage(imageUri)
+        if (!result.success) throw result.error
+        return
+    }
+    const parsed = characterCardV2Schema.safeParse(json)
+    if (!parsed.success) throw new Error('รูปแบบการ์ดไม่รองรับ (ต้องเป็นการ์ด V2)')
+    const id = await Characters.actions.createCard(parsed.data)
+    if (id === undefined) throw new Error('สร้างการ์ดไม่สำเร็จ')
+}
+
 // รับไบต์ของการ์ด (PNG ที่ฝังข้อมูลการ์ด หรือ JSON) แล้วสร้างการ์ดในเครื่อง
-async function importBytes(bytes: Uint8Array): Promise<void> {
+async function importBytes(bytes: Uint8Array, opts: ImportOpts): Promise<void> {
     if (bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
         const path = FileUtils.getCacheDir('whif_import_' + Date.now() + '.png')
-        await writeBase64File(path, toBase64(bytes))
-        const result = await Characters.actions.importCardImage(path)
-        if (!result.success) throw result.error
+        const b64 = toBase64(bytes)
+        await writeBase64File(path, b64)
+        if (!opts.compact && !opts.thai) {
+            const result = await Characters.actions.importCardImage(path)
+            if (!result.success) throw result.error
+            return
+        }
+        const [chunk] = extractPngTextChunk(b64, { keywords: CARD_KEYWORDS })
+        if (!chunk) throw new Error('ไม่พบข้อมูลการ์ดในรูป PNG')
+        let json: unknown
+        try {
+            json = JSON.parse(chunk.data)
+        } catch {
+            throw new Error('ข้อมูลการ์ดในรูปอ่านไม่ได้')
+        }
+        await createFromJson(json, opts, path)
         return
     }
     let data: unknown
@@ -148,13 +197,10 @@ async function importBytes(bytes: Uint8Array): Promise<void> {
     } catch {
         throw new Error('ไฟล์ที่ได้ไม่ใช่การ์ดตัวละคร (ไม่ใช่ PNG หรือ JSON)')
     }
-    const parsed = characterCardV2Schema.safeParse(data)
-    if (!parsed.success) throw new Error('รูปแบบการ์ดไม่รองรับ (ต้องเป็นการ์ด V2)')
-    const id = await Characters.actions.createCard(parsed.data)
-    if (id === undefined) throw new Error('สร้างการ์ดไม่สำเร็จ')
+    await createFromJson(data, opts)
 }
 
-async function importChub(fullPath: string): Promise<void> {
+async function importChub(fullPath: string, opts: ImportOpts): Promise<void> {
     const errors: string[] = []
     try {
         const res = await fetch('https://api.chub.ai/api/characters/download', {
@@ -163,7 +209,7 @@ async function importChub(fullPath: string): Promise<void> {
             body: JSON.stringify({ format: 'tavern', fullPath, version: 'main' }),
         })
         if (res.ok) {
-            await importBytes(new Uint8Array(await res.arrayBuffer()))
+            await importBytes(new Uint8Array(await res.arrayBuffer()), opts)
             return
         }
         errors.push(await describeFailure('https://api.chub.ai', res))
@@ -176,7 +222,7 @@ async function importChub(fullPath: string): Promise<void> {
             headers: BROWSER_HEADERS,
         })
         if (res.ok) {
-            await importBytes(new Uint8Array(await res.arrayBuffer()))
+            await importBytes(new Uint8Array(await res.arrayBuffer()), opts)
             return
         }
         errors.push(await describeFailure('https://avatars.charhub.io', res))
@@ -186,14 +232,14 @@ async function importChub(fullPath: string): Promise<void> {
     throw new Error('ดาวน์โหลดไม่สำเร็จ: ' + errors.join(' | '))
 }
 
-async function importFromLink(link: string): Promise<void> {
+async function importFromLink(link: string, opts: ImportOpts): Promise<void> {
     const url = link.trim()
     const m = /(?:chub\.ai|charhub\.io)\/characters\/([^\s?#]+)/i.exec(url)
-    if (m) return importChub(m[1].replace(/\/+$/, ''))
+    if (m) return importChub(m[1].replace(/\/+$/, ''), opts)
     if (!/^https?:\/\//i.test(url)) throw new Error('ลิงก์ไม่ถูกต้อง')
     const res = await fetch(url, { headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'] } })
     if (!res.ok) throw new Error('ดาวน์โหลดไม่สำเร็จ (HTTP ' + res.status + ')')
-    await importBytes(new Uint8Array(await res.arrayBuffer()))
+    await importBytes(new Uint8Array(await res.arrayBuffer()), opts)
 }
 
 const chip = (active: boolean) => ({
@@ -211,6 +257,8 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
     const [query, setQuery] = useState('')
     const [sort, setSort] = useState<SortKey>('download_count')
     const [nsfw, setNsfw] = useState(true)
+    const [compact, setCompact] = useState(true)
+    const [thai, setThai] = useState(true)
     const [hits, setHits] = useState<Hit[]>([])
     const [page, setPage] = useState(1)
     const [loading, setLoading] = useState(false)
@@ -250,7 +298,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
         if (busyId) return
         setBusyId(hit.id)
         try {
-            await importChub(hit.id)
+            await importChub(hit.id, { compact, thai })
             setDoneIds((prev) => [...prev, hit.id])
             Logger.infoToast('เพิ่มตัวละคร "' + hit.name + '" แล้ว')
         } catch (e) {
@@ -264,7 +312,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
         if (busyId || !link.trim()) return
         setBusyId('link')
         try {
-            await importFromLink(link)
+            await importFromLink(link, { compact, thai })
             setLink('')
             Logger.infoToast('เพิ่มตัวละครจากลิงก์แล้ว')
         } catch (e) {
@@ -326,6 +374,17 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
                         }}
                         style={chip(nsfw)}>
                         <Text style={{ color: '#f1f5f9', fontSize: 12 }}>{nsfw ? '18+ เปิด' : '18+ ปิด'}</Text>
+                    </Pressable>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 8 }}>
+                    <Pressable onPress={() => setCompact(!compact)} style={chip(compact)}>
+                        <Text style={{ color: '#f1f5f9', fontSize: 12 }}>
+                            {compact ? 'ย่อข้อมูลสำคัญ: เปิด' : 'ย่อข้อมูลสำคัญ: ปิด'}
+                        </Text>
+                    </Pressable>
+                    <Pressable onPress={() => setThai(!thai)} style={chip(thai)}>
+                        <Text style={{ color: '#f1f5f9', fontSize: 12 }}>{thai ? 'แปลเป็นไทย: เปิด' : 'แปลเป็นไทย: ปิด'}</Text>
                     </Pressable>
                 </View>
 
@@ -438,3 +497,4 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
 }
 
 export default WhifCharBrowser
+```[cite: 2]
