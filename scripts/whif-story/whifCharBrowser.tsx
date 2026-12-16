@@ -497,4 +497,3 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
 }
 
 export default WhifCharBrowser
-```[cite: 2]
