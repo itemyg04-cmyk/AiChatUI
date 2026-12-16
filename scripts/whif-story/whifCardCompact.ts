@@ -268,3 +268,4 @@ export async function buildCompactCard(card: RawCard, translate: boolean): Promi
         translated: translate && allOk,
     }
 }
+```[cite: 1]
