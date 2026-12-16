@@ -101,10 +101,13 @@ jobs:
         run: |
           set -euo pipefail
           npx expo prebuild --platform android --clean
+          # ตัด foojay toolchain resolver ออก: ไม่จำเป็น (มี JDK 17 จาก setup-java อยู่แล้ว) และเป็นตัวที่โหลดพลาดบ่อย
+          (grep -rl "foojay" --include=settings.gradle --include=settings.gradle.kts android node_modules/@react-native/gradle-plugin 2>/dev/null | xargs -r sed -i '/foojay/d') || true
           sed -i '/^org.gradle.jvmargs/d;/^reactNativeArchitectures/d' android/gradle.properties
           printf '\norg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\nreactNativeArchitectures=arm64-v8a\n' >> android/gradle.properties
           mkdir -p "$HOME/.gradle"
           printf 'org.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\norg.gradle.daemon=false\n' >> "$HOME/.gradle/gradle.properties"
+          printf 'systemProp.org.gradle.internal.http.connectionTimeout=120000\nsystemProp.org.gradle.internal.http.socketTimeout=120000\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=3000\n' >> "$HOME/.gradle/gradle.properties"
           cat > "$HOME/force-sdk.gradle" <<'GRADLE'
           allprojects {
             afterEvaluate { p ->
@@ -113,9 +116,21 @@ jobs:
             }
           }
           GRADLE
-          (cd android && ./gradlew :app:assembleRelease "-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g" -I "$HOME/force-sdk.gradle" \
-            -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace 2>&1 | tee ../gradle.log) \
-            || { echo "::error::Gradle build failed"; grep -n -m5 -B2 -A12 "What went wrong" gradle.log || true; exit 1; }
+          build_apk() {
+            (cd android && ./gradlew :app:assembleRelease "-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g" -I "$HOME/force-sdk.gradle" \
+              -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace 2>&1 | tee ../gradle.log)
+          }
+          ok=0
+          for attempt in 1 2 3; do
+            echo "=== Gradle attempt $attempt/3 ==="
+            if build_apk; then ok=1; break; fi
+            sleep 30
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Gradle build failed"
+            grep -n -m5 -B2 -A12 "What went wrong" gradle.log || true
+            exit 1
+          fi
           echo "BUILT_SDK=37" >> "$GITHUB_ENV"
 
       - name: Collect APK
