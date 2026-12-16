@@ -25,17 +25,6 @@ const SORTS: { key: SortKey; label: string }[] = [
     { key: 'star_count', label: 'ดาวมากสุด' },
 ]
 
-// ซ่อนการ์ดที่ระบุชัดว่าเป็นตัวละครเด็ก/ผู้เยาว์ออกจากผลค้นหา (เทียบทีละคำเต็ม ไม่ซ่อนคำที่บังเอิญเหมือน เช่น infantry หรือ lolita)
-const BLOCKED_REGEX = /\b(loli|lolicon|shota|shotacon|underage|under age|pedo|pedophile|toddler|infant|preteen|pre-teen|kindergarten)\b/
-// คำกำกวมอย่าง child/minor ซ่อนเฉพาะเมื่อเป็นแท็กเต็ม ๆ (ไม่ซ่อนคำอย่าง childhood friend)
-const BLOCKED_TAGS = ['child', 'children', 'kid', 'kids', 'minor', 'minors', 'cub', 'elementary school']
-
-const isBlocked = (hit: Hit) => {
-    const text = (hit.name + ' ' + hit.tagline + ' ' + hit.tags.join(' ')).toLowerCase()
-    if (BLOCKED_REGEX.test(text)) return true
-    return hit.tags.some((t) => BLOCKED_TAGS.includes(t.trim().toLowerCase()))
-}
-
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
 function toBase64(bytes: Uint8Array): string {
@@ -65,9 +54,9 @@ async function chubSearch(query: string, page: number, sort: SortKey, nsfw: bool
         'sort=' + sort,
         'asc=false',
         'nsfw=' + (nsfw ? 'true' : 'false'),
-        'nsfl=false',
-        'include_forks=false',
-        'min_tokens=100',
+        'nsfl=true',
+        'include_forks=true',
+        'min_tokens=0',
         'venus=true',
         'chub=true',
     ].join('&')
@@ -189,7 +178,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
             setLoading(true)
             setError('')
             try {
-                const found = (await chubSearch(q.trim(), nextPage, s, n)).filter((h) => !isBlocked(h))
+                const found = await chubSearch(q.trim(), nextPage, s, n)
                 setHits((prev) => (replace ? found : [...prev, ...found]))
                 setPage(nextPage)
             } catch (e) {
