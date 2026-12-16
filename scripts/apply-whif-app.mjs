@@ -1221,6 +1221,15 @@ let whifTailScene = ''
 let whifDirector = ''
 let whifGuests: { name: string; terms: string[] }[] = []
 
+/** ใช้ตอนผู้ร่วมฉากเป็นคนตอบ: แทนที่สถานะท้ายข้อความผู้ใช้ด้วยของผู้ร่วมฉากคนนั้น */
+export function setWhifTailOverride(tail: string, speakerName: string) {
+    whifTail = tail
+    whifTailScene = tail
+    whifDirector = ''
+    whifMainName = speakerName
+    whifGuests = []
+}
+
 /** ตัดวรรณยุกต์/ไม้ไต่คู้/การันต์และช่องว่าง เพื่อให้จับชื่อได้แม้พิมพ์ไม่ตรงเป๊ะ (เช่น เฟย กับ เฟย์) */
 const normThai = (t: string) => String(t ?? '').toLowerCase().replace(/[็-์]/g, '').replace(/ /g, '')
 
@@ -2398,14 +2407,20 @@ patchFile('lib/engine/generation/inputs.ts', [
     {
         label: 'import whif',
         from: "import { getDataSources } from '../DataSources'\n",
-        to: "import { getDataSources } from '../DataSources'\nimport { applyWhifConfigTune, applyWhifSamplerTune, withWhifScene } from '@lib/whif/store'\n",
-        guard: 'withWhifScene } from',
+        to: "import { getDataSources } from '../DataSources'\nimport { applyWhifConfigTune, applyWhifSamplerTune } from '@lib/whif/store'\nimport { resolveWhifSpeakerCard, withWhifSceneForSpeaker } from '@lib/whif/whifSpeakerGlue'\n",
+        guard: 'withWhifSceneForSpeaker } from',
     },
     {
         label: 'ฉีดสถานะ/คำสั่งแท็กเข้า prompt ของตัวละคร',
         from: '        character: copyInputs(character),',
-        to: '        character: withWhifScene(chatId, copyInputs(character)),',
-        guard: 'withWhifScene(chatId',
+        to: '        character: withWhifSceneForSpeaker(chatId, copyInputs(character)),',
+        guard: 'withWhifSceneForSpeaker(chatId',
+    },
+    {
+        label: 'ใช้การ์ดของผู้พูด (ตัวหลักหรือผู้ร่วมฉาก)',
+        from: '    const character = Characters.db.live.card(chat.character_id).sync()',
+        to: '    const character = resolveWhifSpeakerCard(chatId, Characters.db.live.card(chat.character_id).sync())',
+        guard: 'resolveWhifSpeakerCard(chatId, Characters',
     },
     {
         label: 'auto-tune sampler',
@@ -2448,20 +2463,56 @@ patchFile('lib/engine/generation/lifecycle.ts', [
     {
         label: 'import whif',
         from: "import { mmkv } from '@lib/storage/MMKV'\n",
-        to: "import { mmkv } from '@lib/storage/MMKV'\nimport { cleanWhifReplyText, processWhifModelReply } from '@lib/whif/store'\n",
-        guard: 'processWhifModelReply }',
+        to: "import { mmkv } from '@lib/storage/MMKV'\nimport { cleanWhifReplyText } from '@lib/whif/store'\nimport { processWhifSpeakerReply } from '@lib/whif/whifSpeakerGlue'\n",
+        guard: 'processWhifSpeakerReply }',
     },
     {
         label: 'อ่านแท็กสถานะตอนเซฟคำตอบ',
         from: 'updateSwipe(generation.swipeId, generation.text, {',
-        to: 'updateSwipe(generation.swipeId, processWhifModelReply(generation.chatId, generation.text), {',
-        guard: 'processWhifModelReply(generation.chatId',
+        to: 'updateSwipe(generation.swipeId, processWhifSpeakerReply(generation.chatId, generation.text), {',
+        guard: 'processWhifSpeakerReply(generation.chatId',
     },
     {
         label: 'ตัดแท็กออกจากข้อความแจ้งเตือน',
         from: '                text: generation.text,',
         to: '                text: cleanWhifReplyText(generation.text),',
         guard: 'cleanWhifReplyText(generation.text)',
+    },
+])
+
+patchFile('lib/engine/Inference.ts', [
+    {
+        label: 'import ตัวสลับผู้พูด',
+        from: "import { Logger } from '../state/Logger'\n",
+        to: "import { Logger } from '../state/Logger'\nimport {\n    clearWhifSpeakerOverride,\n    setWhifSpeakerForSwipe,\n    setWhifSpeakerFromText,\n} from '@lib/whif/whifSpeakerGlue'\n",
+        guard: 'setWhifSpeakerFromText,',
+    },
+    {
+        label: 'เลือกผู้พูดตอนส่งข้อความใหม่',
+        from: '        const inputs = captureGenerationInputs(chatId, mode)\n        await runGenerationTask(',
+        to: '        setWhifSpeakerFromText(chatId, input.text)\n        const inputs = captureGenerationInputs(chatId, mode)\n        clearWhifSpeakerOverride()\n        await runGenerationTask(',
+        guard: 'setWhifSpeakerFromText(chatId, input.text)',
+    },
+    {
+        label: 'เลือกผู้พูดตอนสร้างข้อความเดิมซ้ำ/ต่อ',
+        from: '        const inputs = captureGenerationInputs(context.chat_id, mode)\n',
+        to: '        setWhifSpeakerForSwipe(\n            context.chat_id,\n            swipeId,\n            Chats.db.query.chat(context.chat_id)?.messages ?? []\n        )\n        const inputs = captureGenerationInputs(context.chat_id, mode)\n        clearWhifSpeakerOverride()\n',
+        guard: 'setWhifSpeakerForSwipe(',
+    },
+])
+
+patchFile('screens/ChatScreen/ChatWindow/ChatFrame.tsx', [
+    {
+        label: 'import avatar hook',
+        from: "import { Theme } from '@lib/theme/ThemeManager'\n",
+        to: "import { Theme } from '@lib/theme/ThemeManager'\nimport { useWhifSpeakerImageId } from '@lib/whif/whifAvatar'\n",
+        guard: 'useWhifSpeakerImageId }',
+    },
+    {
+        label: 'รูปโปรไฟล์ตามผู้พูด',
+        from: '    const characterImageId = Characters.useCharacterState((state) => state.card?.image_id) ?? 0\n',
+        to: '    const mainCharacterImageId =\n        Characters.useCharacterState((state) => state.card?.image_id) ?? 0\n    const characterImageId = useWhifSpeakerImageId(entry.name, mainCharacterImageId)\n',
+        guard: 'useWhifSpeakerImageId(entry.name',
     },
 ])
 
