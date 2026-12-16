@@ -1,0 +1,302 @@
+// จุดเชื่อมระหว่าง ChatterUI กับระบบสลับผู้พูด (ไฟล์นี้เรียก store ได้ แต่ store ไม่เรียกไฟล์นี้ เพื่อเลี่ยง import วนกัน)
+import { Characters } from '@lib/state/characters'
+
+import { cleanWhifReplyText, matchGuest, parseWhifTags, type TagChange } from './logic'
+import {
+    appendWhifTail,
+    clearWhifGuestHints,
+    processWhifModelReply,
+    setWhifTailOverride,
+    useWhifStore,
+    withWhifScene,
+} from './store'
+import { WHIF_STATUS_TH } from './types'
+import { dropRelay, getRelay, getWhifRelayStarter, mentionOrder, planRelay, popRelay } from './whifRelay'
+import {
+    buildGuestTurnBlocks,
+    getLastSpeaker,
+    getSpeakerOverride,
+    normName,
+    pickSpeaker,
+    setLastSpeaker,
+    setPendingGuestTurn,
+    setSpeakerOverride,
+    takePendingGuestTurn,
+} from './whifSpeaker'
+
+const safeId = (chatId: number | string) => String(chatId ?? 'default-chat')
+
+function roomOf(chatId: number | string) {
+    return useWhifStore.getState().rooms[safeId(chatId)]
+}
+
+/** เรียกก่อนสร้างคำตอบของข้อความใหม่: เลือกผู้พูดจากสิ่งที่ผู้ใช้พิมพ์ (เอ่ยชื่อ/คำเรียกของใคร คนนั้นตอบ) */
+export function setWhifSpeakerFromText(chatId: number | string, text: string): void {
+    try {
+        const safe = safeId(chatId)
+        const room = roomOf(chatId)
+        setPendingGuestTurn(null)
+        dropWhifRelay(safe)
+        if (!room || room.guests.length === 0) {
+            setSpeakerOverride(null)
+            return
+        }
+        const terms = (g: (typeof room.guests)[number]) =>
+            [g.name, ...(g.aliases ?? [])].map(normName).filter(Boolean)
+        const picked = pickSpeaker(
+            room.mainName,
+            room.guests.map((g) => ({ id: g.id, name: g.name, libraryId: g.libraryId, terms: terms(g) })),
+            text
+        )
+        planRelayFromText(chatId, room, text)
+        let who = 'main'
+        if (picked.kind === 'guest') who = picked.guest.id
+        else if (picked.kind === 'none') who = getLastSpeaker(safe) ?? 'main'
+        const usable = room.guests.some((g) => g.id === who && g.libraryId !== undefined)
+        if (who !== 'main' && usable) {
+            setSpeakerOverride({ chatId: safe, guestId: who })
+            setLastSpeaker(safe, who)
+        } else {
+            setSpeakerOverride(null)
+            setLastSpeaker(safe, 'main')
+        }
+    } catch {
+        setSpeakerOverride(null)
+    }
+}
+
+/** สร้างข้อความซ้ำ/ต่อข้อความเดิม: ใช้ผู้พูดตามชื่อที่หัวข้อความนั้น */
+export function setWhifSpeakerForSwipe(chatId: number | string, swipeId: number, messages: any[]): void {
+    try {
+        const safe = safeId(chatId)
+        const room = roomOf(chatId)
+        setPendingGuestTurn(null)
+        const msg = (messages ?? []).find(
+            (m) => Array.isArray(m?.swipes) && m.swipes.some((s: any) => s?.id === swipeId)
+        )
+        if (!room || !msg || msg.is_user) {
+            setSpeakerOverride(null)
+            return
+        }
+        const n = normName(String(msg.name ?? ''))
+        const guest = room.guests.find((g) => g.libraryId !== undefined && normName(g.name) === n)
+        setSpeakerOverride(guest ? { chatId: safe, guestId: guest.id } : null)
+    } catch {
+        setSpeakerOverride(null)
+    }
+}
+
+/** วางคิวผู้พูดจากข้อความผู้ใช้: เอ่ยหลายคน -> คนแรกตอบทันที ที่เหลือตอบต่อกันอัตโนมัติ */
+function planRelayFromText(chatId: number | string, room: NonNullable<ReturnType<typeof roomOf>>, text: string): void {
+    const safe = safeId(chatId)
+    const speakers = [
+        { id: 'main', terms: [normName(room.mainName)] },
+        ...room.guests
+            .filter((g) => g.libraryId !== undefined)
+            .map((g) => ({ id: g.id, terms: [g.name, ...(g.aliases ?? [])].map(normName).filter(Boolean) })),
+    ]
+    planRelay(safe, mentionOrder(text, speakers))
+}
+
+export function dropWhifRelay(chatId: number | string): void {
+    dropRelay(safeId(chatId))
+}
+
+const relayNameOf = (chatId: number | string, id?: string): string | undefined => {
+    if (!id) return undefined
+    const room = roomOf(chatId)
+    if (!room) return undefined
+    return id === 'main' ? room.mainName : room.guests.find((g) => g.id === id)?.name
+}
+
+async function runWhifRelay(chatId: number | string): Promise<void> {
+    const safe = safeId(chatId)
+    try {
+        const step = popRelay(safe)
+        const name = relayNameOf(chatId, step?.id)
+        const start = getWhifRelayStarter()
+        if (!step || !name || !start) {
+            dropRelay(safe)
+            return
+        }
+        await start(Number(chatId), name)
+    } catch {
+        dropRelay(safe)
+    }
+}
+
+/** เรียกหลังคำตอบหนึ่งเสร็จและเซฟแล้ว: ถ้ายังมีคนรอตอบต่อ ให้เริ่มข้อความถัดไป */
+export function scheduleWhifRelay(chatId: number | string): void {
+    const safe = safeId(chatId)
+    const st = getRelay(safe)
+    if (!st) return
+    if (st.queue.length === 0) {
+        dropRelay(safe)
+        return
+    }
+    setTimeout(() => {
+        void runWhifRelay(chatId)
+    }, 500)
+}
+
+/** โน้ตลำดับการตอบ (ใส่ที่ท้าย prompt ไม่ใช่ต้น เพื่อไม่ทำให้แคชพัง) และปิดคำสั่ง "ผู้ร่วมฉากตอบก่อน" ที่ซ้ำซ้อน */
+function relayNoteLines(chatId: number | string, me: string): string[] {
+    try {
+        const st = getRelay(safeId(chatId))
+        if (!st) return []
+        clearWhifGuestHints()
+        const prev = relayNameOf(chatId, st.prevId)
+        const others = st.queue.map((id) => relayNameOf(chatId, id)).filter(Boolean) as string[]
+        const lines: string[] = []
+        if (prev) {
+            lines.push(
+                '[ฉากต่อเนื่อง: ' +
+                    prev +
+                    ' เพิ่งพูดไปแล้ว ตอนนี้ถึงตา ' +
+                    me +
+                    ' ตอบสนองต่อสิ่งที่ ' +
+                    prev +
+                    ' พูด และตอบเรื่องที่ผู้ใช้ถามด้วยมุมมองของตัวเอง ห้ามพูดซ้ำและห้ามเขียนแทน ' +
+                    prev +
+                    ']'
+            )
+        }
+        lines.push(
+            '[เขียนเฉพาะบทพูด ท่าทาง และความรู้สึกของ ' +
+                me +
+                ' เท่านั้น' +
+                (others.length > 0 ? ' ' + others.join(', ') + ' จะตอบต่อในข้อความถัดไป' : '') +
+                ' ตอบสั้นไม่เกินประมาณ 100 คำ]'
+        )
+        return lines
+    } catch {
+        return []
+    }
+}
+
+export function clearWhifSpeakerOverride(): void {
+    setSpeakerOverride(null)
+}
+
+/**
+ * เทิร์นของผู้ร่วมฉาก: ไม่สลับการ์ดอีกต่อไป (การสลับทำให้ prompt เปลี่ยนตั้งแต่ต้น แคชของโมเดลใช้ไม่ได้ ต้องอ่านประวัติใหม่ทั้งหมด)
+ * ใช้การ์ดตัวหลักเป็นฐานเดิมทุกเทิร์น แล้วบอกว่าใครพูดที่ท้าย prompt แทน
+ */
+export function resolveWhifSpeakerCard<T>(chatId: number | string, mainCard: T): T {
+    try {
+        const sp = getSpeakerOverride()
+        const safe = safeId(chatId)
+        if (!sp || sp.chatId !== safe) return mainCard
+        const guest = roomOf(chatId)?.guests.find((g) => g.id === sp.guestId)
+        if (!guest || guest.libraryId === undefined) return mainCard
+        setPendingGuestTurn({ chatId: safe, guestId: guest.id, guestName: guest.name })
+    } catch {
+        // ใช้ตัวหลัก
+    }
+    return mainCard
+}
+
+/** ชื่อที่จะใช้เป็นหัวข้อความตอบ (ผู้ร่วมฉากที่ถูกเลือก หรือชื่อตัวหลัก) */
+export function getWhifSpeakerName(chatId: number | string, fallback: string): string {
+    try {
+        const sp = getSpeakerOverride()
+        if (!sp || sp.chatId !== safeId(chatId)) return fallback
+        return roomOf(chatId)?.guests.find((g) => g.id === sp.guestId)?.name ?? fallback
+    } catch {
+        return fallback
+    }
+}
+
+/** ข้อมูลย่อของผู้ร่วมฉากทุกคน ต่อท้ายการ์ดหลักเหมือนกันทุกเทิร์น (ลำดับคงที่ จึงใช้แคชซ้ำได้ไม่ว่าใครพูด) */
+function buildCastBlock(chatId: number | string): string {
+    try {
+        const room = roomOf(chatId)
+        if (!room) return ''
+        const parts: string[] = []
+        for (const g of room.guests) {
+            if (g.libraryId === undefined) continue
+            const card = Characters.db.live.card(g.libraryId).sync()
+            if (!card) continue
+            const body = [card.description, card.personality]
+                .filter((t) => typeof t === 'string' && t.trim())
+                .join(' ')
+                .replace(/\{\{\s*char\s*\}\}/gi, g.name)
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 700)
+            if (body) parts.push('[ข้อมูลผู้ร่วมฉาก ' + g.name + ': ' + body + ']')
+        }
+        return parts.join('\n')
+    } catch {
+        return ''
+    }
+}
+
+/**
+ * สร้าง prompt ของเทิร์นนี้: ส่วนต้น (การ์ดหลัก + กติกาฉาก + ข้อมูลย่อผู้ร่วมฉากทุกคน) เหมือนเดิมทุกเทิร์น
+ * ส่วนที่ขึ้นกับว่าใครพูด (ค่าความรู้สึก กติกาแท็ก ลำดับตอบต่อ) ไปอยู่ท้ายข้อความผู้ใช้ล่าสุดเท่านั้น
+ */
+export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T): T {
+    let out = withWhifScene(chatId, character)
+    try {
+        const c = out as any
+        const cast = buildCastBlock(chatId)
+        if (cast && c && typeof c === 'object') {
+            const desc = typeof c.description === 'string' ? c.description : ''
+            out = { ...c, description: desc ? desc + '\n\n' + cast : cast } as T
+        }
+        const room = roomOf(chatId)
+        const sp = getSpeakerOverride()
+        const guest = sp && sp.chatId === safeId(chatId) ? room?.guests.find((g) => g.id === sp.guestId) : undefined
+        if (room && guest) {
+            const blocks = buildGuestTurnBlocks({
+                guestName: guest.name,
+                mainName: room.mainName,
+                otherNames: room.guests.filter((g) => g.id !== guest.id).map((g) => g.name),
+                values: guest.values,
+                tone: room.tone,
+                dialoguePct: room.dialoguePct,
+                choicesEnabled: room.choicesEnabled,
+            })
+            const note = relayNoteLines(chatId, guest.name)
+            setWhifTailOverride([blocks.staticBlock, blocks.tail, ...note].join('\n'), guest.name)
+        } else if (room) {
+            const note = relayNoteLines(chatId, room.mainName)
+            if (note.length > 0) appendWhifTail(note.join('\n'))
+        }
+    } catch {
+        // ใช้ prompt ตัวหลักตามเดิม
+    }
+    return out
+}
+
+const tagText = (changes: TagChange[]) =>
+    changes.map((c) => WHIF_STATUS_TH[c.key] + (c.delta < 0 ? '-' : '+') + Math.abs(c.delta)).join('|')
+
+/** แปลงแท็กของเทิร์นผู้ร่วมฉากให้ไปปรับค่าของเขา ไม่ใช่ของตัวหลัก (ตัวหลักไม่ขยับในเทิร์นนี้) */
+function rewriteGuestTurnTags(guestName: string, raw: string): string {
+    const parsed = parseWhifTags(raw)
+    const mine = parsed.guests.find((g) => matchGuest([{ name: guestName }], g.name))
+    let changes: TagChange[] = []
+    if (mine) changes = mine.changes
+    else if (parsed.main.length > 0) changes = parsed.main
+    else if (!parsed.noChange && parsed.guests.length === 0)
+        changes = [
+            { key: 'affection', delta: 1 },
+            { key: 'fondness', delta: 1 },
+        ]
+    const out = [cleanWhifReplyText(raw), '<<@' + guestName + ':' + (tagText(changes) || 'ไม่เปลี่ยน') + '>>', '<<ไม่เปลี่ยน>>']
+    if (parsed.choices.length > 0) out.push('<<ตัวเลือก: ' + parsed.choices.join(' | ') + '>>')
+    return out.join(' ')
+}
+
+/** อ่านแท็กตอนเซฟคำตอบ (รู้จักเทิร์นของผู้ร่วมฉาก) */
+export function processWhifSpeakerReply(chatId: string | number, rawText: string): string {
+    const turn = takePendingGuestTurn(safeId(chatId))
+    if (!turn) return processWhifModelReply(chatId, rawText)
+    try {
+        return processWhifModelReply(chatId, rewriteGuestTurnTags(turn.guestName, String(rawText ?? '')))
+    } catch {
+        return cleanWhifReplyText(String(rawText ?? ''))
+    }
+}
