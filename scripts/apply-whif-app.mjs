@@ -1253,7 +1253,7 @@ let whifTail = ''
 let whifMainName = ''
 let whifTailScene = ''
 let whifDirector = ''
-let whifGuests: { name: string; terms: string[] }[] = []
+let whifGuests: { name: string; terms: string[]; lib: boolean }[] = []
 
 /** ใช้ตอนผู้ร่วมฉากเป็นคนตอบ: แทนที่สถานะท้ายข้อความผู้ใช้ด้วยของผู้ร่วมฉากคนนั้น */
 export function setWhifTailOverride(tail: string, speakerName: string) {
@@ -1271,8 +1271,22 @@ const normThai = (t: string) => String(t ?? '').toLowerCase().replace(/[็-์]
 export function getWhifTailText(userText?: string): string {
     if (!whifTail) return ''
     const text = normThai(String(userText ?? ''))
-    const hitNames = whifGuests.filter((g) => g.terms.some((t) => t.length >= 2 && text.includes(t))).map((g) => g.name)
-    if (hitNames.length === 0) return '\\n\\n' + whifTail
+    const hits = whifGuests.filter((g) => g.terms.some((t) => t.length >= 2 && text.includes(t)))
+    // ผู้ร่วมฉากที่ไม่ได้ดึงจากคลังไม่มีเทิร์นของตัวเอง (ป้ายข้อความจะเป็นตัวหลัก) จึงห้ามสั่งให้ตอบก่อน ไม่งั้นป้ายกับเนื้อหาไม่ตรงกัน
+    const hitNames = hits.filter((g) => g.lib).map((g) => g.name)
+    const hitOthers = hits.filter((g) => !g.lib).map((g) => g.name)
+    if (hitNames.length === 0) {
+        if (hitOthers.length === 0) return '\\n\\n' + whifTail
+        const noSpeak =
+            '[ผู้ใช้พูดถึง ' +
+            hitOthers.join(', ') +
+            ' ให้ ' +
+            whifMainName +
+            ' ตอบในบทของตัวเองเท่านั้น ห้ามเขียนบทพูด ความคิด หรือท่าทางของ ' +
+            hitOthers.join(', ') +
+            ' เอง และห้ามขึ้นต้นบรรทัดด้วยชื่อคนอื่น]'
+        return '\\n\\n' + [whifTail, noSpeak].filter(Boolean).join('\\n')
+    }
     const director = whifDirector
         .split('\\n')
         .filter((l) => !l.startsWith('[นิสัยริเริ่ม') && !l.startsWith('[เริ่มสิ่งนี้ในคำตอบนี้'))
@@ -1314,9 +1328,11 @@ export function withWhifScene<T>(chatId: number | string, character: T): T {
         whifTailScene = tailScene
         whifDirector = directorBlock
         whifMainName = name
+        const genericTerms = ['เธอ', 'เขา', 'เรา', 'พี่', 'น้อง', 'ครอบครัว', 'คนนั้น', 'แก', 'มึง'].map(normThai)
         whifGuests = (store.rooms[String(chatId ?? 'default-chat')]?.guests ?? []).map((g) => ({
             name: g.name,
-            terms: [g.name, ...(g.aliases ?? [])].map(normThai).filter(Boolean),
+            lib: g.libraryId !== undefined,
+            terms: [normThai(g.name), ...(g.aliases ?? []).map(normThai).filter((a) => !genericTerms.includes(a))].filter(Boolean),
         }))
         const desc = typeof c.description === 'string' ? c.description : ''
         return { ...c, description: desc ? desc + '\\n\\n' + sceneBlock : sceneBlock } as T
