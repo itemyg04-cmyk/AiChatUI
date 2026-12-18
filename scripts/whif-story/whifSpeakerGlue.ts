@@ -174,6 +174,10 @@ function relayNoteLines(chatId: number | string, me: string): string[] {
     }
 }
 
+/** ชื่อผู้พูดของเทิร์นนี้ที่จะต่อท้าย prompt เป็น "ชื่อ: " (บังคับให้โมเดลเขียนต่อจากชื่อที่ถูกต้อง ไม่เลือกชื่อเอง) */
+let turnPrefix = ''
+export const getWhifTurnPrefix = (): string => turnPrefix
+
 /** กติกาตายตัวทุกเทิร์น: การ์ดนี้เขียนได้เฉพาะบทของตัวเอง ห้ามเขียนแทนคนอื่นในฉาก */
 function ownLinesOnlyRule(me: string, others: string[]): string {
     const list = others.filter((n) => n && n !== me)
@@ -316,6 +320,9 @@ export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T
         const room = roomOf(chatId)
         const sp = getSpeakerOverride()
         const guest = sp && sp.chatId === safeId(chatId) ? room?.guests.find((g) => g.id === sp.guestId) : undefined
+        // ฉากที่มีผู้ร่วมฉากจากคลัง: ต่อ "ชื่อผู้พูด: " ท้าย prompt เสมอ ฉากเดี่ยวไม่ยุ่ง
+        const multi = !!room && room.guests.some((g) => g.libraryId !== undefined)
+        turnPrefix = multi ? (guest ? guest.name : room!.mainName) + ': ' : ''
         if (room && guest) {
             const blocks = buildGuestTurnBlocks({
                 guestName: guest.name,
