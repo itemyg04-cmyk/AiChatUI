@@ -174,6 +174,74 @@ function relayNoteLines(chatId: number | string, me: string): string[] {
     }
 }
 
+/** กติกาตายตัวทุกเทิร์น: การ์ดนี้เขียนได้เฉพาะบทของตัวเอง ห้ามเขียนแทนคนอื่นในฉาก */
+function ownLinesOnlyRule(me: string, others: string[]): string {
+    const list = others.filter((n) => n && n !== me)
+    if (list.length === 0) return ''
+    return (
+        '[กติกาฉาก: เขียนเฉพาะบทพูด ท่าทาง ความคิด และความรู้สึกของ ' +
+        me +
+        ' เท่านั้น ห้ามเขียนบทพูด ความคิด หรือการกระทำของ ' +
+        list.join(', ') +
+        ' ห้ามขึ้นต้นบรรทัดด้วยชื่อคนอื่น ถ้าต้องพูดถึงคนอื่น ให้เล่าจากมุมของ ' +
+        me +
+        ' เท่านั้น แล้วหยุดเมื่อจบบทของ ' +
+        me +
+        ']'
+    )
+}
+
+/** ชื่อของทุกคนในฉากที่ไม่ใช่ผู้พูดของเทิร์นนี้ (guestId ของผู้พูด หรือ 'main') */
+function otherCastNames(chatId: number | string, meId: string): string[] {
+    const room = roomOf(chatId)
+    if (!room) return []
+    const names: string[] = []
+    if (meId !== 'main') names.push(room.mainName)
+    for (const g of room.guests) if (g.id !== meId) names.push(g.name)
+    return names.map((n) => String(n ?? '').trim()).filter((n, i, a) => n.length >= 2 && a.indexOf(n) === i)
+}
+
+/** stop string เพิ่มเติม: ถ้าโมเดลขึ้นบรรทัดใหม่ด้วยชื่อคนอื่นในฉาก ให้หยุดสร้างทันที (เรียกตอนผู้พูดของเทิร์นนี้ถูกตั้งแล้ว) */
+export function getWhifExtraStops(chatId: number | string): string[] {
+    try {
+        const room = roomOf(chatId)
+        if (!room || room.guests.length === 0) return []
+        const sp = getSpeakerOverride()
+        const meId = sp && sp.chatId === safeId(chatId) ? sp.guestId : 'main'
+        const out: string[] = []
+        for (const n of otherCastNames(chatId, meId)) {
+            out.push('\n' + n + ':', '\n' + n + '：', '\n' + n + ' :')
+        }
+        return out
+    } catch {
+        return []
+    }
+}
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** ตาข่ายนิรภัยตอนเซฟ: ถ้าคำตอบมีบรรทัดที่ขึ้นต้นด้วยชื่อคนอื่น (เช่น "โรส: ...") ตัดตั้งแต่ตรงนั้นทิ้ง แต่เก็บแท็กท้ายข้อความไว้ */
+function trimOtherSpeakers(chatId: number | string, meId: string, raw: string): string {
+    try {
+        const names = otherCastNames(chatId, meId)
+        if (names.length === 0) return raw
+        const tagAt = raw.indexOf('<<')
+        const body = tagAt >= 0 ? raw.slice(0, tagAt) : raw
+        const tail = tagAt >= 0 ? raw.slice(tagAt) : ''
+        let end = body.length
+        for (const n of names) {
+            const re = new RegExp('\\n[ \\t]*[*_\\[(]*' + escapeRe(n) + '[*_\\])]*[ \\t]*[:：]')
+            const m = re.exec(body)
+            if (m && m.index > 0 && m.index < end) end = m.index
+        }
+        if (end >= body.length) return raw
+        const kept = body.slice(0, end).trimEnd()
+        return tail ? kept + ' ' + tail : kept
+    } catch {
+        return raw
+    }
+}
+
 export function clearWhifSpeakerOverride(): void {
     setSpeakerOverride(null)
 }
@@ -262,7 +330,9 @@ export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T
             setWhifTailOverride([blocks.staticBlock, blocks.tail, ...note].join('\n'), guest.name)
         } else if (room) {
             const note = relayNoteLines(chatId, room.mainName)
-            if (note.length > 0) appendWhifTail(note.join('\n'))
+            const rule = ownLinesOnlyRule(room.mainName, room.guests.map((g) => g.name))
+            const all = rule ? [rule, ...note] : note
+            if (all.length > 0) appendWhifTail(all.join('\n'))
         }
     } catch {
         // ใช้ prompt ตัวหลักตามเดิม
@@ -293,9 +363,10 @@ function rewriteGuestTurnTags(guestName: string, raw: string): string {
 /** อ่านแท็กตอนเซฟคำตอบ (รู้จักเทิร์นของผู้ร่วมฉาก) */
 export function processWhifSpeakerReply(chatId: string | number, rawText: string): string {
     const turn = takePendingGuestTurn(safeId(chatId))
-    if (!turn) return processWhifModelReply(chatId, rawText)
+    if (!turn) return processWhifModelReply(chatId, trimOtherSpeakers(chatId, 'main', String(rawText ?? '')))
     try {
-        return processWhifModelReply(chatId, rewriteGuestTurnTags(turn.guestName, String(rawText ?? '')))
+        const trimmed = trimOtherSpeakers(chatId, turn.guestId, String(rawText ?? ''))
+        return processWhifModelReply(chatId, rewriteGuestTurnTags(turn.guestName, trimmed))
     } catch {
         return cleanWhifReplyText(String(rawText ?? ''))
     }
