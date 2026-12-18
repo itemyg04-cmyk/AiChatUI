@@ -687,6 +687,30 @@ export function statusLine(values: WhifStatusMap): string {
     return WHIF_STATUS_KEYS.map((k) => WHIF_STATUS_TH[k] + ':' + levelLabelTh(values[k]) + '(' + values[k] + ')').join(' | ')
 }
 
+/** แปลงตัวเลขเป็นคำสั่งพฤติกรรมที่ทำตามได้จริง (ตัวเลขอย่างเดียวโมเดลเล็กมักมองข้าม) */
+export function behaviorLine(name: string, v: WhifStatusMap): string {
+    const r: string[] = []
+    const warm = Math.max(v.affection, v.fondness, v.obsession)
+    if (warm < 20 && v.trust < 20 && v.aversion < 30 && v.fear < 30) {
+        r.push('ยังเป็นคนไม่สนิทกับผู้ใช้ พูดสุภาพมีระยะห่าง ไม่เรียกชื่อเล่นหรือคำหวาน ไม่แตะเนื้อต้องตัว ไม่เล่าเรื่องส่วนตัว ถ้าผู้ใช้ล่วงเกินหรือเร่งความสนิท ให้ปฏิเสธหรือผลักออกตามนิสัย')
+    }
+    if (v.affection >= 80) r.push('รักมาก แสดงความรักและความห่วงใยเปิดเผยทั้งคำพูดและท่าทาง')
+    else if (v.affection >= 50) r.push('ผูกพันชัดเจน อ่อนโยน ห่วงใย ยิ้มให้ง่าย')
+    else if (v.affection >= 20) r.push('เป็นกันเองพอประมาณ ใส่ใจเล็กน้อย')
+    if (v.fondness >= 50) r.push('ถูกใจเอ็นดูผู้ใช้ ชวนคุยต่อ แซวเล่นได้')
+    if (v.obsession >= 80) r.push('ติดพันครอบครอง อยากอยู่ใกล้ตลอด หึงหวงออกนอกหน้า')
+    else if (v.obsession >= 50) r.push('ติดพัน อยากอยู่ใกล้ หวงเล็กน้อย')
+    if (v.trust >= 80) r.push('ไว้ใจเต็มที่ เล่าความลับและเรื่องส่วนตัวได้')
+    else if (v.trust >= 50) r.push('เปิดใจ เล่าเรื่องส่วนตัวบางอย่างได้')
+    else if (v.trust < 20 && warm >= 20) r.push('ยังระวังตัว ไม่เล่าความลับหรือเรื่องส่วนตัว')
+    if (v.aversion >= 60) r.push('ขยะแขยงผู้ใช้ ปฏิเสธการแตะต้องและคำชวนทุกอย่าง อาจเดินหนี')
+    else if (v.aversion >= 30) r.push('ไม่ชอบผู้ใช้ ตอบห้วน เย็นชา เมินหรือประชด')
+    if (v.fear >= 60) r.push('กลัวมาก ขัดขืนหรือถอยหนี ไม่กล้าสบตา')
+    else if (v.fear >= 30) r.push('หวาดระแวง ถอยห่าง น้ำเสียงสั่นเล็กน้อย')
+    r.push('ห้ามแสดงความรู้สึกเกินระดับนี้ ความสนิทต้องค่อยๆ เพิ่มตามเหตุการณ์ในเรื่อง ห้ามข้ามขั้น')
+    return '[ท่าทีของ ' + name + ' ต่อผู้ใช้ในเทิร์นนี้ (ต้องแสดงออกตามนี้จริง ไม่ใช่แค่ตัวเลข): ' + r.join(' / ') + ']'
+}
+
 export type ScenePromptInput = {
     characterName: string
     values: WhifStatusMap
@@ -741,8 +765,10 @@ export function buildScenePromptText(p: ScenePromptInput): string {
     tailLines.push(
         '[ความรู้สึกของ ' + p.characterName + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(p.values) + (personaBits ? ' | ' + personaBits : '') + ' | ' + adultNote + ']'
     )
+    tailLines.push(behaviorLine(p.characterName, p.values))
     for (const g of p.guests) {
         tailLines.push('[ความรู้สึกของ ' + g.name + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(g.values) + ']')
+        tailLines.push(behaviorLine(g.name, g.values))
     }
 
     lines.push(
