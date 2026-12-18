@@ -8,7 +8,8 @@ import { Logger } from '@lib/state/Logger'
 import { FileUtils, writeBase64File } from '@lib/utils/File'
 import { extractPngTextChunk } from '@vali98/react-native-png-utils'
 
-import { buildCompactCard, normalizeCard } from './whifCardCompact'
+import { buildSmartCard, normalizeCard, type RawCard } from './whifCardCompact'
+import { splitMultiCard } from './whifCardSplit'
 
 type ImportOpts = { compact: boolean; thai: boolean }
 const CARD_KEYWORDS = ['Description', 'Comment', 'character_card', 'chara', 'ccv3']
@@ -140,54 +141,89 @@ function utf8Decode(bytes: Uint8Array): string {
 }
 
 // ย่อ/แปลการ์ดตามตัวเลือก แล้วสร้างการ์ดในเครื่อง (imageUri คือไฟล์ PNG ต้นฉบับ ใช้เป็นรูปโปรไฟล์)
-async function createFromJson(json: unknown, opts: ImportOpts, imageUri?: string): Promise<void> {
+// สร้างการ์ดจากข้อมูลดิบ: เก็บข้อมูลเต็มตามต้นฉบับ ถ้าเปิด "ย่อ" จะย่อเฉพาะใบที่ยาวเกินเกณฑ์ (ดู FULL_LIMIT_CHARS)
+async function makeCard(raw: RawCard, opts: ImportOpts) {
+    const built = await buildSmartCard(raw, opts.thai, opts.compact)
+    const card = buildBlankCharacterCard(built.name, {
+        description: built.description,
+        personality: built.personality,
+        scenario: built.scenario,
+        first_mes: built.first_mes,
+        mes_example: built.mes_example ?? '',
+    })
+    card.data.tags = built.tags
+    card.data.system_prompt = built.system_prompt ?? ''
+    card.data.post_history_instructions = built.post_history_instructions ?? ''
+    card.data.alternate_greetings = built.alternate_greetings ?? []
+    return { card, translateFailed: opts.thai && !built.translated }
+}
+
+async function createSplitCards(parts: RawCard[], opts: ImportOpts, imageUri?: string): Promise<void> {
+    let created = 0
+    let translateFailed = false
+    for (const part of parts) {
+        const made = await makeCard(part, opts)
+        if (made.translateFailed) translateFailed = true
+        const id = await Characters.actions.createCard(made.card, { imageUri })
+        if (id === undefined) throw new Error('สร้างการ์ด ' + part.name + ' ไม่สำเร็จ (สร้างได้ ' + created + '/' + parts.length + ' ใบ)')
+        created++
+    }
+    if (translateFailed) Logger.warnToast('แปลไทยไม่สำเร็จบางใบ ใช้ข้อความต้นฉบับแทน')
+    Logger.infoToast('แยกเป็น ' + created + ' การ์ด: ' + parts.map((p) => p.name).join(', '))
+}
+
+// imageIsCard=true: imageUri คือไฟล์ PNG ของการ์ดเอง (มีข้อมูลฝังอยู่) / false: เป็นแค่รูปโปรไฟล์ (เช่น รูปที่โหลดแยกตอนดึงเป็น .json)
+async function createFromJson(json: unknown, opts: ImportOpts, imageUri?: string, imageIsCard = true): Promise<void> {
+    // การ์ดที่มีหลายตัวละครในใบเดียว: แยกเป็นการ์ดละตัวก่อน (แบ่งไม่ได้ -> ตกไปนำเข้าเป็นใบเดียวตามเดิม)
+    const parts = splitMultiCard(json)
+    if (parts.length >= 2) return createSplitCards(parts, opts, imageUri)
     if (opts.compact || opts.thai) {
         const raw = normalizeCard(json)
         if (raw) {
-            const built = await buildCompactCard(raw, opts.thai)
-            if (opts.thai && !built.translated) Logger.warnToast('แปลไทยไม่สำเร็จ ใช้ข้อความต้นฉบับแทน')
-            const card = buildBlankCharacterCard(built.name, {
-                description: built.description,
-                personality: built.personality,
-                scenario: built.scenario,
-                first_mes: built.first_mes,
-            })
-            card.data.tags = built.tags
-            const id = await Characters.actions.createCard(card, { imageUri })
+            const made = await makeCard(raw, opts)
+            if (made.translateFailed) Logger.warnToast('แปลไทยไม่สำเร็จ ใช้ข้อความต้นฉบับแทน')
+            const id = await Characters.actions.createCard(made.card, { imageUri })
             if (id === undefined) throw new Error('สร้างการ์ดไม่สำเร็จ')
             return
         }
     }
-    if (imageUri) {
+    if (imageUri && imageIsCard) {
         const result = await Characters.actions.importCardImage(imageUri)
         if (!result.success) throw result.error
         return
     }
     const parsed = characterCardV2Schema.safeParse(json)
     if (!parsed.success) throw new Error('รูปแบบการ์ดไม่รองรับ (ต้องเป็นการ์ด V2)')
-    const id = await Characters.actions.createCard(parsed.data)
+    const id = await Characters.actions.createCard(parsed.data, { imageUri })
     if (id === undefined) throw new Error('สร้างการ์ดไม่สำเร็จ')
 }
 
 // รับไบต์ของการ์ด (PNG ที่ฝังข้อมูลการ์ด หรือ JSON) แล้วสร้างการ์ดในเครื่อง
-async function importBytes(bytes: Uint8Array, opts: ImportOpts): Promise<void> {
+async function importBytes(bytes: Uint8Array, opts: ImportOpts, avatarUri?: string): Promise<void> {
     if (bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e) {
         const path = FileUtils.getCacheDir('whif_import_' + Date.now() + '.png')
         const b64 = toBase64(bytes)
         await writeBase64File(path, b64)
+        const [chunk] = extractPngTextChunk(b64, { keywords: CARD_KEYWORDS })
+        let json: unknown
+        let parseError = false
+        try {
+            if (chunk) json = JSON.parse(chunk.data)
+        } catch {
+            parseError = true
+        }
         if (!opts.compact && !opts.thai) {
+            // นำเข้าแบบเดิม ยกเว้นการ์ดหลายตัวละครที่ต้องแยกเป็นหลายใบ
+            if (json && splitMultiCard(json).length >= 2) {
+                await createFromJson(json, opts, path)
+                return
+            }
             const result = await Characters.actions.importCardImage(path)
             if (!result.success) throw result.error
             return
         }
-        const [chunk] = extractPngTextChunk(b64, { keywords: CARD_KEYWORDS })
         if (!chunk) throw new Error('ไม่พบข้อมูลการ์ดในรูป PNG')
-        let json: unknown
-        try {
-            json = JSON.parse(chunk.data)
-        } catch {
-            throw new Error('ข้อมูลการ์ดในรูปอ่านไม่ได้')
-        }
+        if (parseError) throw new Error('ข้อมูลการ์ดในรูปอ่านไม่ได้')
         await createFromJson(json, opts, path)
         return
     }
@@ -197,11 +233,60 @@ async function importBytes(bytes: Uint8Array, opts: ImportOpts): Promise<void> {
     } catch {
         throw new Error('ไฟล์ที่ได้ไม่ใช่การ์ดตัวละคร (ไม่ใช่ PNG หรือ JSON)')
     }
-    await createFromJson(data, opts)
+    await createFromJson(data, opts, avatarUri, false)
+}
+
+// ดึงข้อมูลการ์ดเป็น .json (card_spec_v2) จาก API ของ Chub โดยตรง ไม่ต้องอ่านจากหน้าเว็บ
+async function fetchChubJson(fullPath: string): Promise<any> {
+    const res = await fetch('https://api.chub.ai/api/characters/download', {
+        method: 'POST',
+        headers: { ...BROWSER_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'card_spec_v2', fullPath, version: 'main' }),
+    })
+    if (!res.ok) throw new Error(await describeFailure('https://api.chub.ai', res))
+    let json: any
+    try {
+        json = JSON.parse(utf8Decode(new Uint8Array(await res.arrayBuffer())))
+    } catch {
+        throw new Error('api.chub.ai ตอบกลับมาไม่ใช่ JSON')
+    }
+    const d = json?.data && typeof json.data === 'object' ? json.data : json
+    if (!d || typeof d.name !== 'string' || !d.name.trim()) throw new Error('JSON ที่ได้ไม่ใช่การ์ดตัวละคร')
+    return json
+}
+
+// รูปโปรไฟล์ (JSON ไม่มีรูป) ดึงไม่ได้ก็ข้าม ไม่ทำให้การนำเข้าล้ม
+async function fetchChubAvatar(fullPath: string): Promise<string | undefined> {
+    try {
+        const res = await fetch('https://avatars.charhub.io/avatars/' + fullPath + '/avatar.webp', {
+            headers: BROWSER_HEADERS,
+        })
+        if (!res.ok) return undefined
+        const bytes = new Uint8Array(await res.arrayBuffer())
+        if (bytes.length < 100) return undefined
+        const path = FileUtils.getCacheDir('whif_avatar_' + Date.now() + '.webp')
+        await writeBase64File(path, toBase64(bytes))
+        return path
+    } catch {
+        return undefined
+    }
 }
 
 async function importChub(fullPath: string, opts: ImportOpts): Promise<void> {
     const errors: string[] = []
+    // 1) ทางหลัก: โหลดเป็น .json แล้วค่อยสร้างการ์ด (แยกขั้นดึงกับขั้นสร้าง เพื่อไม่ให้สร้างซ้ำถ้าขั้นสร้างพลาดกลางทาง)
+    let cardJson: any
+    try {
+        cardJson = await fetchChubJson(fullPath)
+    } catch (e) {
+        errors.push(String(e instanceof Error ? e.message : e))
+    }
+    if (cardJson) {
+        const avatar = await fetchChubAvatar(fullPath)
+        await createFromJson(cardJson, opts, avatar, false)
+        return
+    }
+    // 2) สำรอง: ไฟล์ PNG
     try {
         const res = await fetch('https://api.chub.ai/api/characters/download', {
             method: 'POST',
