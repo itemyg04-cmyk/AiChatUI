@@ -6,8 +6,8 @@ import { mmkvStorage } from '@lib/storage/MMKV'
 
 import { normName } from './whifSpeaker'
 
-/** จำนวนคนสูงสุดที่ตอบต่อกันในข้อความเดียว (กันรอนานบนมือถือ) */
-export const RELAY_MAX_SPEAKERS = 3
+/** จำนวนคนสูงสุดที่ตอบต่อกันในข้อความเดียว (ตั้งสูงไว้ เพื่อให้ทุกคนที่ถูกเรียกได้ตอบครบ ไม่ถูกตัดทิ้ง) */
+export const RELAY_MAX_SPEAKERS = 10
 
 type RelayStore = {
     enabled: boolean
@@ -68,7 +68,8 @@ export const dropRelay = (chatId: string) => {
 /** วางแผนลำดับตอบ: order คือรายชื่อผู้พูดตามลำดับที่เอ่ย; ต้องมีอย่างน้อย 2 คนและเปิดใช้งานอยู่ */
 export function planRelay(chatId: string, order: string[]): void {
     const unique = order.filter((id, i) => order.indexOf(id) === i).slice(0, RELAY_MAX_SPEAKERS)
-    if (!useWhifRelayStore.getState().enabled || unique.length < 2) {
+    // ไม่ดูสวิตช์เปิด/ปิดแล้ว: ถ้าเรียกหลายคน ต้องตอบครบตามลำดับเสมอ ห้ามให้คนหนึ่งเขียนแทนอีกคน
+    if (unique.length < 2) {
         delete states[chatId]
         return
     }
