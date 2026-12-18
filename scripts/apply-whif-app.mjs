@@ -1017,7 +1017,16 @@ export const useWhifStore = create<WhifStore>()(
                 ensureRoom: (chatId, mainId, mainName = 'ตัวละครหลัก') => {
                     const safeChat = String(chatId ?? 'default-chat')
                     const current = get().rooms[safeChat]
-                    if (current) return current
+                    if (current) {
+                        // ห้องที่สร้างไว้ด้วยชื่อเริ่มต้น/ชื่อเก่า: อัปเดตเป็นชื่อการ์ดจริง ไม่งั้นระบบจับชื่อตัวหลักไม่เจอ
+                        const wanted = String(mainName || '')
+                        if (wanted && wanted !== 'ตัวละครหลัก' && current.mainName !== wanted) {
+                            const fixed = { ...current, mainName: wanted }
+                            set((state) => ({ rooms: { ...state.rooms, [safeChat]: fixed } }))
+                            return fixed
+                        }
+                        return current
+                    }
                     const persona = mainId !== undefined ? get().personas[String(mainId)] : undefined
                     const room = makeInitialRoom(safeChat, String(mainName || 'ตัวละครหลัก'), persona)
                     set((state) => ({ rooms: { ...state.rooms, [safeChat]: room } }))
@@ -1273,8 +1282,9 @@ export function getWhifTailText(userText?: string): string {
     const text = normThai(String(userText ?? ''))
     const hits = whifGuests.filter((g) => g.terms.some((t) => t.length >= 2 && text.includes(t)))
     // ผู้ร่วมฉากที่ไม่ได้ดึงจากคลังไม่มีเทิร์นของตัวเอง (ป้ายข้อความจะเป็นตัวหลัก) จึงห้ามสั่งให้ตอบก่อน ไม่งั้นป้ายกับเนื้อหาไม่ตรงกัน
-    const hitNames = hits.filter((g) => g.lib).map((g) => g.name)
-    const hitOthers = hits.filter((g) => !g.lib).map((g) => g.name)
+    // ทุกคนที่ถูกเอ่ยถึงถือเป็น "คนอื่น" ของตัวหลัก: ตัวหลักห้ามเขียนแทนเด็ดขาด (คนที่มีเทิร์นของตัวเองจะได้ตอบในข้อความของเขาเองตามคิว)
+    const hitNames: string[] = []
+    const hitOthers = hits.map((g) => g.name)
     if (hitNames.length === 0) {
         if (hitOthers.length === 0) return '\\n\\n' + whifTail
         const noSpeak =
@@ -2460,7 +2470,7 @@ patchFile('lib/engine/generation/inputs.ts', [
     {
         label: 'import whif',
         from: "import { getDataSources } from '../DataSources'\n",
-        to: "import { getDataSources } from '../DataSources'\nimport { applyWhifConfigTune, applyWhifSamplerTune } from '@lib/whif/store'\nimport { resolveWhifSpeakerCard, withWhifSceneForSpeaker } from '@lib/whif/whifSpeakerGlue'\n",
+        to: "import { getDataSources } from '../DataSources'\nimport { applyWhifConfigTune, applyWhifSamplerTune } from '@lib/whif/store'\nimport { getWhifExtraStops, resolveWhifSpeakerCard, withWhifSceneForSpeaker } from '@lib/whif/whifSpeakerGlue'\n",
         guard: 'withWhifSceneForSpeaker } from',
     },
     {
@@ -2474,6 +2484,12 @@ patchFile('lib/engine/generation/inputs.ts', [
         from: '    const character = Characters.db.live.card(chat.character_id).sync()',
         to: '    const character = resolveWhifSpeakerCard(chatId, Characters.db.live.card(chat.character_id).sync())',
         guard: 'resolveWhifSpeakerCard(chatId, Characters',
+    },
+    {
+        label: 'หยุดสร้างเมื่อโมเดลขึ้นบรรทัดด้วยชื่อคนอื่น',
+        from: '        stopSequence: stopSequence,',
+        to: '        stopSequence: rawCompletion ? [...stopSequence, ...getWhifExtraStops(chatId)] : stopSequence,',
+        guard: 'getWhifExtraStops(chatId)',
     },
     {
         label: 'auto-tune sampler',
