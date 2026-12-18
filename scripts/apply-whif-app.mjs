@@ -2535,7 +2535,7 @@ patchFile('lib/engine/API/ContextBuilder.ts', [
     {
         label: 'import whif tail',
         from: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\n",
-        to: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\nimport { getWhifTailText } from '@lib/whif/store'\n",
+        to: "import { applyMacros, type MacroValues } from '@lib/utils/Macros'\nimport { getWhifTailText } from '@lib/whif/store'\nimport { getWhifTurnPrefix } from '@lib/whif/whifSpeakerGlue'\n",
         guard: 'getWhifTailText } from',
     },
     {
@@ -2551,6 +2551,12 @@ patchFile('lib/engine/API/ContextBuilder.ts', [
             "replaceMacros(\n                `${timestamp}${name}${reasoning}${swipe.swipe}${message.id === whifL" +
             "astUserId ? getWhifTailText(swipe.swipe) : ''}`,\n                params.macros\n            ),",
         guard: 'getWhifTailText(swipe.swipe)',
+    },
+    {
+        label: 'บังคับชื่อผู้พูดท้าย prompt (กันขึ้นต้นผิดคน)',
+        from: '    if (!endedAtAssistant) output += instruct.last_output_prefix\n',
+        to: '    if (!endedAtAssistant) output += instruct.last_output_prefix + getWhifTurnPrefix()\n',
+        guard: 'getWhifTurnPrefix()',
     },
 ])
 
