@@ -8,6 +8,11 @@ export type RawCard = {
     scenario: string
     first_mes: string
     tags: string[]
+    // ฟิลด์เสริมของการ์ด V2 (ไม่บังคับ) เก็บไว้เพื่อให้ตรงกับการ์ดต้นฉบับ
+    alternate_greetings?: string[]
+    mes_example?: string
+    system_prompt?: string
+    post_history_instructions?: string
 }
 
 export type CompactFact = { label: string; value: string }
@@ -35,6 +40,12 @@ export function normalizeCard(json: any): RawCard | null {
         scenario: str(d.scenario),
         first_mes: str(d.first_mes),
         tags: Array.isArray(d.tags) ? d.tags.map((t: unknown) => String(t)) : [],
+        alternate_greetings: Array.isArray(d.alternate_greetings)
+            ? d.alternate_greetings.map((t: unknown) => String(t)).filter((t: string) => t.trim())
+            : [],
+        mes_example: str(d.mes_example),
+        system_prompt: str(d.system_prompt),
+        post_history_instructions: str(d.post_history_instructions),
     }
 }
 
@@ -241,6 +252,10 @@ export type BuiltCard = {
     first_mes: string
     tags: string[]
     translated: boolean
+    mes_example?: string
+    system_prompt?: string
+    post_history_instructions?: string
+    alternate_greetings?: string[]
 }
 
 /** ประกอบการ์ดย่อ (แปลถ้าเลือก) ความยาวรวมของ description ตั้งใจให้ไม่เกินราว 900 ตัวอักษร */
@@ -266,5 +281,43 @@ export async function buildCompactCard(card: RawCard, translate: boolean): Promi
         first_mes: await tr(c.greeting),
         tags: c.tags,
         translated: translate && allOk,
+    }
+}
+
+// ---- โหมดอัตโนมัติ: เก็บข้อมูลให้ตรงต้นฉบับที่สุด ย่อเฉพาะเมื่อยาวเกินจนโหลดช้า ----
+// เกณฑ์เป็นจำนวนตัวอักษรของ description + personality + scenario (ปรับได้ที่นี่)
+export const FULL_LIMIT_CHARS = 2000
+export const FULL_LIMIT_CHARS_THAI = 1500 // ภาษาไทยกินโทเคนมากกว่า จึงตั้งเกณฑ์ต่ำกว่า
+const EXTRA_MAX_CHARS = 1200 // ฟิลด์เสริมแต่ละอัน (ตัวอย่างบทสนทนา ฯลฯ) ยาวเกินนี้ไม่เก็บ
+const ALT_GREETINGS_MAX = 3
+
+/** allowShrink=true: ใช้การ์ดเต็มถ้าสั้นพอ ยาวเกินค่อยย่อ / false: เก็บเต็มเสมอ (แปลไทยได้ถ้าเลือก) */
+export async function buildSmartCard(card: RawCard, translate: boolean, allowShrink: boolean): Promise<BuiltCard> {
+    const name = card.name.trim()
+    const size = (card.description + card.personality + card.scenario).length
+    const limit = translate ? FULL_LIMIT_CHARS_THAI : FULL_LIMIT_CHARS
+    if (allowShrink && size > limit) return buildCompactCard(card, translate)
+
+    let allOk = true
+    const tr = async (text: string) => {
+        if (!translate || !text.trim()) return text
+        const r = await translateTh(text)
+        if (!r.ok) allOk = false
+        return r.text
+    }
+    const keep = (t?: string) => (t && t.trim() && t.length <= EXTRA_MAX_CHARS ? t : '')
+    const alts = (card.alternate_greetings ?? []).filter((t) => t.length <= EXTRA_MAX_CHARS).slice(0, ALT_GREETINGS_MAX)
+    return {
+        name,
+        description: await tr(cleanText(card.description, name)),
+        personality: await tr(cleanText(card.personality, name)),
+        scenario: await tr(cleanText(card.scenario, name)),
+        first_mes: await tr(card.first_mes),
+        tags: card.tags,
+        translated: translate && allOk,
+        mes_example: keep(card.mes_example),
+        system_prompt: keep(card.system_prompt),
+        post_history_instructions: keep(card.post_history_instructions),
+        alternate_greetings: alts,
     }
 }
