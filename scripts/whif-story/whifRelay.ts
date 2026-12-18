@@ -7,7 +7,7 @@ import { mmkvStorage } from '@lib/storage/MMKV'
 import { normName } from './whifSpeaker'
 
 /** จำนวนคนสูงสุดที่ตอบต่อกันในข้อความเดียว (ตั้งสูงไว้ เพื่อให้ทุกคนที่ถูกเรียกได้ตอบครบ ไม่ถูกตัดทิ้ง) */
-export const RELAY_MAX_SPEAKERS = 10
+export const RELAY_MAX_SPEAKERS = 8
 
 type RelayStore = {
     enabled: boolean
