@@ -1,6 +1,6 @@
 // ค้นหาตัวละครจากเว็บแล้วนำเข้าเป็นการ์ดในเครื่อง (ตอนนี้รองรับ Chub.ai + นำเข้าจากลิงก์)
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, FlatList, Image, Modal, Pressable, ScrollView, StatusBar, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, FlatList, Image, Modal, Pressable, StatusBar, Text, TextInput, View } from 'react-native'
 
 import { Characters } from '@lib/state/characters'
 import { buildBlankCharacterCard, characterCardV2Schema } from '@lib/state/characters/schema'
@@ -472,7 +472,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
                     </Pressable>
                 </View>
 
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
                     {TABS.map((t) => (
                         <Pressable
                             key={t.key}
@@ -484,7 +484,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
                             <Text style={{ color: '#f1f5f9', fontSize: 13, fontWeight: tab === t.key ? '800' : '500' }}>{t.label}</Text>
                         </Pressable>
                     ))}
-                </ScrollView>
+                </View>
 
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
                     {SORTS.map((s) => (
