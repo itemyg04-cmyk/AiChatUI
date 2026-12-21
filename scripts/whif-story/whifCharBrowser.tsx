@@ -1,6 +1,6 @@
 // ค้นหาตัวละครจากเว็บแล้วนำเข้าเป็นการ์ดในเครื่อง (ตอนนี้รองรับ Chub.ai + นำเข้าจากลิงก์)
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, FlatList, Image, Modal, Pressable, StatusBar, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, FlatList, Image, Modal, Pressable, ScrollView, StatusBar, Text, TextInput, View } from 'react-native'
 
 import { Characters } from '@lib/state/characters'
 import { buildBlankCharacterCard, characterCardV2Schema } from '@lib/state/characters/schema'
@@ -22,9 +22,33 @@ type Hit = {
     image: string
     tokens: number
     stars: number
+    kind: 'character' | 'lorebook' | 'preset' | 'other'
 }
 
+// ชนิดของผลลัพธ์ดูจากเส้นทางของมัน (lorebooks/ชื่อ/โปรเจกต์, presets/...) ที่เหลือถือเป็นตัวละคร
+function hitKind(id: string): 'character' | 'lorebook' | 'preset' | 'other' {
+    const head = id.split('/')[0].toLowerCase()
+    if (head === 'lorebooks') return 'lorebook'
+    if (head === 'presets') return 'preset'
+    if (head === 'extensions' || head === 'stages' || head === 'people' || head === 'tags') return 'other'
+    return 'character'
+}
+const KIND_LABEL: Record<string, string> = { lorebook: 'Lorebook', preset: 'Preset', other: 'อื่นๆ' }
+
 type SortKey = 'download_count' | 'created_at' | 'star_count'
+
+// แท็บประเภทผลค้นหา (เหมือนหัวข้อในหน้าค้นหาของ Chub)
+// ค่า ns ของแต่ละแท็บคัดลอกจากคีย์แท็บของเว็บ chub.ai เอง (All = '*', Stages = 'extensions')
+type TabKey = 'all' | 'characters' | 'lorebooks' | 'presets' | 'stages' | 'people' | 'tags'
+const TABS: { key: TabKey; label: string; ns: string | null }[] = [
+    { key: 'all', label: 'ทั้งหมด', ns: '*' },
+    { key: 'characters', label: 'ตัวละคร', ns: 'characters' },
+    { key: 'lorebooks', label: 'Lorebooks', ns: 'lorebooks' },
+    { key: 'presets', label: 'Presets', ns: 'presets' },
+    { key: 'stages', label: 'Stages', ns: 'extensions' },
+    { key: 'people', label: 'คน', ns: 'people' },
+    { key: 'tags', label: 'Tags', ns: 'tags' },
+]
 
 const SORTS: { key: SortKey; label: string }[] = [
     { key: 'download_count', label: 'ยอดนิยม' },
@@ -73,12 +97,12 @@ async function describeFailure(host: string, res: Response): Promise<string> {
     return name + ' HTTP ' + res.status + (body ? ' (' + body + ')' : '')
 }
 
-async function chubSearch(query: string, page: number, sort: SortKey, nsfw: boolean): Promise<Hit[]> {
+async function chubSearch(query: string, page: number, sort: SortKey, nsfw: boolean, ns: string | null): Promise<Hit[]> {
     const base = [
         'search=' + encodeURIComponent(query),
         'first=20',
         'page=' + page,
-        'namespace=characters',
+        ...(ns ? ['namespace=' + ns] : []),
         'sort=' + sort,
         'asc=false',
         'nsfw=' + (nsfw ? 'true' : 'false'),
@@ -100,11 +124,13 @@ async function chubSearch(query: string, page: number, sort: SortKey, nsfw: bool
                 }
                 const json: any = await res.json()
                 const nodes: any[] = json?.data?.nodes ?? json?.nodes ?? []
+                const nsOther = ns === 'people' || ns === 'tags' || ns === 'extensions'
                 return nodes
-                    .filter((n) => n && n.fullPath)
+                    .filter((n) => n && (n.fullPath || n.username || n.name))
                     .map((n) => ({
-                        id: String(n.fullPath),
-                        name: String(n.name ?? n.fullPath),
+                        id: String(n.fullPath ?? n.username ?? n.name),
+                        kind: nsOther || !n.fullPath ? ('other' as const) : hitKind(String(n.fullPath)),
+                        name: String(n.name ?? n.username ?? n.fullPath),
                         tagline: String(n.tagline ?? ''),
                         tags: Array.isArray(n.topics) ? n.topics.map(String) : [],
                         image: String(n.avatar_url ?? n.max_res_url ?? ''),
@@ -341,6 +367,7 @@ type Props = { visible: boolean; onClose: () => void }
 const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
     const [query, setQuery] = useState('')
     const [sort, setSort] = useState<SortKey>('download_count')
+    const [tab, setTab] = useState<TabKey>('characters')
     const [nsfw, setNsfw] = useState(true)
     const [compact, setCompact] = useState(true)
     const [thai, setThai] = useState(true)
@@ -354,11 +381,12 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
     const loadedOnce = useRef(false)
 
     const run = useCallback(
-        async (nextPage: number, replace: boolean, q: string, s: SortKey, n: boolean) => {
+        async (nextPage: number, replace: boolean, q: string, s: SortKey, n: boolean, t: TabKey) => {
             setLoading(true)
             setError('')
             try {
-                const found = await chubSearch(q.trim(), nextPage, s, n)
+                const ns = TABS.find((x) => x.key === t)?.ns ?? 'characters'
+                const found = await chubSearch(q.trim(), nextPage, s, n, ns)
                 setHits((prev) => (replace ? found : [...prev, ...found]))
                 setPage(nextPage)
             } catch (e) {
@@ -373,14 +401,18 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
     useEffect(() => {
         if (visible && !loadedOnce.current) {
             loadedOnce.current = true
-            run(1, true, '', 'download_count', true)
+            run(1, true, '', 'download_count', true, 'characters')
         }
     }, [visible, run])
 
-    const search = (s: SortKey = sort, n: boolean = nsfw) => run(1, true, query, s, n)
+    const search = (s: SortKey = sort, n: boolean = nsfw, t: TabKey = tab) => run(1, true, query, s, n, t)
 
     const doImport = async (hit: Hit) => {
         if (busyId) return
+        if (hit.kind !== 'character') {
+            Logger.errorToast('นำเข้าประเภทนี้ยังไม่รองรับ ตอนนี้นำเข้าได้เฉพาะตัวละคร')
+            return
+        }
         setBusyId(hit.id)
         try {
             await importChub(hit.id, { compact, thai })
@@ -439,6 +471,20 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
                         <Text style={{ color: '#fff', fontWeight: '800' }}>ค้นหา</Text>
                     </Pressable>
                 </View>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
+                    {TABS.map((t) => (
+                        <Pressable
+                            key={t.key}
+                            onPress={() => {
+                                setTab(t.key)
+                                search(sort, nsfw, t.key)
+                            }}
+                            style={chip(tab === t.key)}>
+                            <Text style={{ color: '#f1f5f9', fontSize: 13, fontWeight: tab === t.key ? '800' : '500' }}>{t.label}</Text>
+                        </Pressable>
+                    ))}
+                </ScrollView>
 
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
                     {SORTS.map((s) => (
@@ -520,7 +566,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
                             <ActivityIndicator color="#818cf8" style={{ marginVertical: 16 }} />
                         ) : hits.length > 0 ? (
                             <Pressable
-                                onPress={() => run(page + 1, false, query, sort, nsfw)}
+                                onPress={() => run(page + 1, false, query, sort, nsfw, tab)}
                                 style={[chip(false), { alignSelf: 'center', marginVertical: 12 }]}>
                                 <Text style={{ color: '#e2e8f0' }}>โหลดเพิ่ม</Text>
                             </Pressable>
@@ -549,6 +595,7 @@ const WhifCharBrowser: React.FC<Props> = ({ visible, onClose }) => {
                                 )}
                                 <View style={{ flex: 1, gap: 3 }}>
                                     <Text numberOfLines={1} style={{ color: '#f8fafc', fontWeight: '800', fontSize: 15 }}>
+                                        {item.kind !== 'character' ? '[' + KIND_LABEL[item.kind] + '] ' : ''}
                                         {item.name}
                                     </Text>
                                     <Text numberOfLines={2} style={{ color: '#cbd5e1', fontSize: 12 }}>
