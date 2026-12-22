@@ -2690,4 +2690,13 @@ patchFile("lib/whif/WhifSceneHeader.tsx", [
     {"label":"ปุ่มเปิดปิดตอบต่อกัน","from":"                        <Pressable\n                            onPress={() => setDirectorEnabled(!directorEnabled)}","to":"                        <Pressable\n                            onPress={() => setRelayEnabled(!relayEnabled)}\n                            style={actionBtn(relayEnabled ? '#312e81' : '#334155', relayEnabled ? '#818cf8' : '#475569')}>\n                            <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>\n                                {relayEnabled ? 'เอ่ยหลายคน ให้ตอบต่อกันทันที: เปิด' : 'เอ่ยหลายคน ให้ตอบต่อกันทันที: ปิด'}\n                            </Text>\n                        </Pressable>\n\n                        <Pressable\n                            onPress={() => setDirectorEnabled(!directorEnabled)}","guard":"setRelayEnabled(!relayEnabled)"},
 ])
 
+patchFile('lib/engine/Local/payload.ts', [
+    {"label": "import speaker", "from": "import { JinjaFormattedChatResult } from 'cui-llama.rn'\n", "to": "import { applyWhifTurnDirective, getWhifTurnPrefix, getWhifTurnStops } from '@lib/whif/whifSpeakerGlue'\nimport { JinjaFormattedChatResult } from 'cui-llama.rn'\n", "guard": "applyWhifTurnDirective, get"},
+    {"label": "directive", "from": "            if (messages) {\n", "to": "            if (messages) {\n                const feats = apiConfig.request.completionType as any\n                if (!bufferExists) applyWhifTurnDirective(messages, feats.userRole, feats.contentName)\n", "guard": "applyWhifTurnDirective(messages"},
+    {"label": "no thinking", "from": "enable_thinking: reasoning,", "to": "enable_thinking: reasoning && !getWhifTurnPrefix(),", "guard": "reasoning && !getWhifTurnPrefix()"},
+    {"label": "no think tags", "from": "if (reasoning && result.type === 'jinja')", "to": "if (reasoning && !getWhifTurnPrefix() && result.type === 'jinja')", "guard": "!getWhifTurnPrefix() && result.type"},
+    {"label": "force name", "from": "    if (!prompt) {\n        prompt = await buildTextCompletionContext", "to": "    if (inputs.useModelTemplate && prompt && !bufferExists) prompt += getWhifTurnPrefix()\n    if (!prompt) {\n        prompt = await buildTextCompletionContext", "guard": "prompt += getWhifTurnPrefix()"},
+    {"label": "stops", "from": "        emit_partial_completion: true,\n", "to": "        ...(inputs.useModelTemplate &&\n            getWhifTurnStops().length > 0 && { stop: getWhifTurnStops() }),\n        emit_partial_completion: true,\n", "guard": "stop: getWhifTurnStops()"},
+])
+
 console.log('[DONE] Whif AI patch completed.')
