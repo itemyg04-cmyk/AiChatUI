@@ -178,6 +178,35 @@ function relayNoteLines(chatId: number | string, me: string): string[] {
 let turnPrefix = ''
 export const getWhifTurnPrefix = (): string => turnPrefix
 
+/** คำสั่งปิดท้าย prompt และ stop string ของเทิร์นนี้ (ใช้กับเทมเพลตในตัวของโมเดล) */
+let turnDirective = ''
+let turnStops: string[] = []
+export const getWhifTurnStops = (): string[] => turnStops
+
+function buildTurnDirective(chatId: number | string, meId: string, me: string, libraryId?: number): string {
+    const card = libraryId === undefined ? undefined : Characters.db.live.card(libraryId).sync()
+    const profile = [card?.description, card?.personality]
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\{\{\s*char\s*\}\}/gi, me)
+        .slice(0, 700)
+    return [
+        '[ตอนนี้ถึงตา ' + me + ' คุณคือ ' + me + ' เท่านั้น ทุกตัวละครเป็นผู้ใหญ่ 18+]',
+        profile ? '[ตัวตนของ ' + me + ': ' + profile + ']' : '',
+        ownLinesOnlyRule(me, otherCastNames(chatId, meId)),
+    ]
+        .filter(Boolean)
+        .join('\n')
+}
+
+/** ใส่คำสั่งไว้ท้ายสุดของบทสนทนา (หลังคำตอบของคนก่อนหน้า) */
+export function applyWhifTurnDirective(messages: any[], userRole: string, key: string): void {
+    if (!turnDirective) return
+    const last = messages[messages.length - 1]
+    if (last?.role === userRole && typeof last[key] === 'string') last[key] += '\n\n' + turnDirective
+    else messages.push({ role: userRole, [key]: turnDirective })
+}
+
 /** กติกาตายตัวทุกเทิร์น: การ์ดนี้เขียนได้เฉพาะบทของตัวเอง ห้ามเขียนแทนคนอื่นในฉาก */
 function ownLinesOnlyRule(me: string, others: string[]): string {
     const list = others.filter((n) => n && n !== me)
@@ -309,6 +338,9 @@ function buildCastBlock(chatId: number | string): string {
  * ส่วนที่ขึ้นกับว่าใครพูด (ค่าความรู้สึก กติกาแท็ก ลำดับตอบต่อ) ไปอยู่ท้ายข้อความผู้ใช้ล่าสุดเท่านั้น
  */
 export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T): T {
+    turnPrefix = ''
+    turnDirective = ''
+    turnStops = []
     let out = withWhifScene(chatId, character)
     try {
         const c = out as any
@@ -323,6 +355,11 @@ export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T
         // ฉากที่มีผู้ร่วมฉากจากคลัง: ต่อ "ชื่อผู้พูด: " ท้าย prompt เสมอ ฉากเดี่ยวไม่ยุ่ง
         const multi = !!room && room.guests.some((g) => g.libraryId !== undefined)
         turnPrefix = multi ? (guest ? guest.name : room!.mainName) + ': ' : ''
+        if (room && multi) {
+            const me = guest ? guest.name : room.mainName
+            turnDirective = buildTurnDirective(chatId, guest ? guest.id : 'main', me, guest?.libraryId)
+            turnStops = getWhifExtraStops(chatId)
+        }
         if (room && guest) {
             const blocks = buildGuestTurnBlocks({
                 guestName: guest.name,
