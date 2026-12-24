@@ -11,6 +11,7 @@ import {
     withWhifScene,
 } from './store'
 import { WHIF_STATUS_TH } from './types'
+import { placeRule, takePlace } from './whifBond'
 import { dropRelay, getRelay, getWhifRelayStarter, mentionOrder, planRelay, popRelay } from './whifRelay'
 import {
     buildGuestTurnBlocks,
@@ -378,6 +379,15 @@ export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T
             const all = rule ? [rule, ...note] : note
             if (all.length > 0) appendWhifTail(all.join('\n'))
         }
+        if (room) {
+            const rule = placeRule(
+                safeId(chatId),
+                guest ? guest.id : 'main',
+                guest ? guest.name : room.mainName
+            )
+            if (turnDirective) turnDirective += '\n' + rule
+            else appendWhifTail(rule)
+        }
     } catch {
         // ใช้ prompt ตัวหลักตามเดิม
     }
@@ -407,9 +417,16 @@ function rewriteGuestTurnTags(guestName: string, raw: string): string {
 /** อ่านแท็กตอนเซฟคำตอบ (รู้จักเทิร์นของผู้ร่วมฉาก) */
 export function processWhifSpeakerReply(chatId: string | number, rawText: string): string {
     const turn = takePendingGuestTurn(safeId(chatId))
-    if (!turn) return processWhifModelReply(chatId, trimOtherSpeakers(chatId, 'main', String(rawText ?? '')))
+    if (!turn) {
+        const text = takePlace(safeId(chatId), 'main', trimOtherSpeakers(chatId, 'main', String(rawText ?? '')))
+        return processWhifModelReply(chatId, text)
+    }
     try {
-        const trimmed = trimOtherSpeakers(chatId, turn.guestId, String(rawText ?? ''))
+        const trimmed = takePlace(
+            safeId(chatId),
+            turn.guestId,
+            trimOtherSpeakers(chatId, turn.guestId, String(rawText ?? ''))
+        )
         return processWhifModelReply(chatId, rewriteGuestTurnTags(turn.guestName, trimmed))
     } catch {
         return cleanWhifReplyText(String(rawText ?? ''))
