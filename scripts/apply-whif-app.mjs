@@ -1499,6 +1499,7 @@ import { clamp100, defaultStatusMap, levelLabelTh } from './logic'
 import { applyWhifModelSetup } from './modelTune'
 import { useWhifStore, WHIF_GUEST_PRESETS, type WhifActorId } from './store'
 import { useDirectorStore } from './storyDirector'
+import { WhifBondList } from './whifBond'
 import {
     WHIF_DIALOGUE_STEPS,
     WHIF_STATUS_COLOR,
@@ -1753,6 +1754,13 @@ export default function WhifSceneHeader() {
             {expanded && (
                 <View style={{ ...card, marginTop: 6, padding: 10, gap: 8, maxHeight: 520 }}>
                     <ScrollView contentContainerStyle={{ gap: 8 }} nestedScrollEnabled>
+                        <WhifBondList
+                            chatId={roomId}
+                            actors={[
+                                { id: 'main', name: characterName, values: room?.values },
+                                ...guests,
+                            ]}
+                        />
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
                             <Pressable onPress={() => setSelected('main')} style={chip(selected === 'main')}>
                                 <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>{characterName}</Text>
