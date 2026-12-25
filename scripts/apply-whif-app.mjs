@@ -688,29 +688,6 @@ export function statusLine(values: WhifStatusMap): string {
 }
 
 /** แปลงตัวเลขเป็นคำสั่งพฤติกรรมที่ทำตามได้จริง (ตัวเลขอย่างเดียวโมเดลเล็กมักมองข้าม) */
-export function behaviorLine(name: string, v: WhifStatusMap): string {
-    const r: string[] = []
-    const warm = Math.max(v.affection, v.fondness, v.obsession)
-    if (warm < 20 && v.trust < 20 && v.aversion < 30 && v.fear < 30) {
-        r.push('ยังเป็นคนไม่สนิทกับผู้ใช้ พูดสุภาพมีระยะห่าง ไม่เรียกชื่อเล่นหรือคำหวาน ไม่แตะเนื้อต้องตัว ไม่เล่าเรื่องส่วนตัว ถ้าผู้ใช้ล่วงเกินหรือเร่งความสนิท ให้ปฏิเสธหรือผลักออกตามนิสัย')
-    }
-    if (v.affection >= 80) r.push('รักมาก แสดงความรักและความห่วงใยเปิดเผยทั้งคำพูดและท่าทาง')
-    else if (v.affection >= 50) r.push('ผูกพันชัดเจน อ่อนโยน ห่วงใย ยิ้มให้ง่าย')
-    else if (v.affection >= 20) r.push('เป็นกันเองพอประมาณ ใส่ใจเล็กน้อย')
-    if (v.fondness >= 50) r.push('ถูกใจเอ็นดูผู้ใช้ ชวนคุยต่อ แซวเล่นได้')
-    if (v.obsession >= 80) r.push('ติดพันครอบครอง อยากอยู่ใกล้ตลอด หึงหวงออกนอกหน้า')
-    else if (v.obsession >= 50) r.push('ติดพัน อยากอยู่ใกล้ หวงเล็กน้อย')
-    if (v.trust >= 80) r.push('ไว้ใจเต็มที่ เล่าความลับและเรื่องส่วนตัวได้')
-    else if (v.trust >= 50) r.push('เปิดใจ เล่าเรื่องส่วนตัวบางอย่างได้')
-    else if (v.trust < 20 && warm >= 20) r.push('ยังระวังตัว ไม่เล่าความลับหรือเรื่องส่วนตัว')
-    if (v.aversion >= 60) r.push('ขยะแขยงผู้ใช้ ปฏิเสธการแตะต้องและคำชวนทุกอย่าง อาจเดินหนี')
-    else if (v.aversion >= 30) r.push('ไม่ชอบผู้ใช้ ตอบห้วน เย็นชา เมินหรือประชด')
-    if (v.fear >= 60) r.push('กลัวมาก ขัดขืนหรือถอยหนี ไม่กล้าสบตา')
-    else if (v.fear >= 30) r.push('หวาดระแวง ถอยห่าง น้ำเสียงสั่นเล็กน้อย')
-    r.push('ห้ามแสดงความรู้สึกเกินระดับนี้ ความสนิทต้องค่อยๆ เพิ่มตามเหตุการณ์ในเรื่อง ห้ามข้ามขั้น')
-    return '[ท่าทีของ ' + name + ' ต่อผู้ใช้ในเทิร์นนี้ (ต้องแสดงออกตามนี้จริง ไม่ใช่แค่ตัวเลข): ' + r.join(' / ') + ']'
-}
-
 export type ScenePromptInput = {
     characterName: string
     values: WhifStatusMap
@@ -762,14 +739,7 @@ export function buildScenePromptText(p: ScenePromptInput): string {
         }
     }
 
-    tailLines.push(
-        '[ความรู้สึกของ ' + p.characterName + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(p.values) + (personaBits ? ' | ' + personaBits : '') + ' | ' + adultNote + ']'
-    )
-    tailLines.push(behaviorLine(p.characterName, p.values))
-    for (const g of p.guests) {
-        tailLines.push('[ความรู้สึกของ ' + g.name + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(g.values) + ']')
-        tailLines.push(behaviorLine(g.name, g.values))
-    }
+    tailLines.push('[ข้อมูล ' + p.characterName + ': ' + (personaBits ? personaBits + ' | ' : '') + adultNote + ']')
 
     lines.push(
         '[รัก=ผูกพันอบอุ่น, หลงใหล=ติดพันอยากครอบครอง, ไว้ใจ=เปิดใจเล่าเรื่องส่วนตัว, ชื่นชอบ=ถูกใจเอ็นดู, รังเกียจ=ไม่ชอบหรือขยะแขยง, กลัว=หวาดระแวงเกรงกลัว ให้แสดงออกสอดคล้องกับระดับค่าของแต่ละคน ถ้ารังเกียจหรือกลัวสูงหรือไว้ใจต่ำ ให้ถอยห่างหรือปฏิเสธได้ ตอบเป็นบทพูด/ท่าทางภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือ thinking]'
@@ -779,27 +749,16 @@ export function buildScenePromptText(p: ScenePromptInput): string {
         .filter(Boolean)
         .join(' | ')
     lines.push('[' + style + ']')
-    lines.push('[ความยาวคำตอบ: ตอบกระชับ 2-3 ย่อหน้า รวมไม่เกินประมาณ 150 คำ จบประโยคและจบย่อหน้าให้สมบูรณ์ ห้ามเขียนต่อจนยาวเกินนี้]')
+    lines.push('[ความยาวคำตอบ: 3-5 ย่อหน้า ประมาณ 200-300 คำ บรรยายท่าทาง สีหน้า บรรยากาศ สลับบทพูดของตัวละคร และมีความคิดในใจขึ้นต้นด้วย 💭 หนึ่งบรรทัด ห้ามพูดหรือตัดสินใจแทนผู้ใช้ ห้ามเขียนบรรทัด ⏰ หรือ 💗 เอง]')
 
-    const tagParts = [
-        'ท้ายข้อความทุกครั้งต้องมีแท็กสรุปผลของเทิร์นนี้ รูปแบบ <<ชื่อค่า+จำนวน|ชื่อค่า-จำนวน>> จำนวน 1-5 ชื่อค่าใช้ได้เฉพาะ รัก/หลงใหล/ไว้ใจ/ชื่นชอบ/รังเกียจ/กลัว ของ ' +
-            p.characterName +
-            ' เช่น <<รัก+2|กลัว-1>> เลือกเฉพาะค่าที่เปลี่ยนจริงตามเหตุการณ์ในเทิร์นนี้ ถ้าไม่มีอะไรเปลี่ยนให้ใช้ <<ไม่เปลี่ยน>>',
-    ]
-    if (p.guests.length > 0) {
-        tagParts.push(
-            'ผู้ร่วมฉากแต่ละคนที่ค่าเปลี่ยนให้ใส่แท็กแยกของตัวเอง รูปแบบ <<@ชื่อ:รัก+1|ไว้ใจ+2>> เช่น <<@' +
-                p.guests[0].name +
-                ':ชื่นชอบ+2>>'
-        )
-    }
+    const tagParts: string[] = []
     if (p.choicesEnabled) {
         tagParts.push(
-            'จากนั้นปิดท้ายด้วยแท็กตัวเลือก 3 ข้อให้ผู้ใช้กดต่อเรื่อง สั้นๆ ข้อละไม่เกิน 1 ประโยค เป็นสิ่งที่ผู้ใช้พูดหรือทำต่อได้ ต่างทิศทางกัน รูปแบบ <<ตัวเลือก: ข้อ 1 | ข้อ 2 | ข้อ 3>>'
+            'ก่อนแท็กใจ ใส่แท็กตัวเลือก 3 ข้อให้ผู้ใช้กดต่อเรื่อง สั้นๆ ข้อละไม่เกิน 1 ประโยค เป็นสิ่งที่ผู้ใช้พูดหรือทำต่อได้ ต่างทิศทางกัน รูปแบบ <<ตัวเลือก: ข้อ 1 | ข้อ 2 | ข้อ 3>>'
         )
     }
     tagParts.push('ห้ามอธิบายแท็ก')
-    lines.push('[' + tagParts.join(' ') + ']')
+    if (tagParts.length > 1) lines.push('[' + tagParts.join(' ') + ']')
 
     if (p.part === 'tail') return tailLines.join('\\n')
     return lines.join('\\n')
@@ -1166,14 +1125,7 @@ export const useWhifStore = create<WhifStore>()(
                     if (!cleaned) return cleaned
 
                     const parsed = parseWhifTags(src)
-                    let mainChanges: TagChange[] = parsed.main
-                    // โมเดลเล็กมักลืมแท็ก: ถ้าไม่มีแท็กเลย ให้ขยับเล็กน้อยตามที่คุยต่อเนื่อง
-                    if (!parsed.foundMain) {
-                        mainChanges = [
-                            { key: 'affection', delta: 1 },
-                            { key: 'fondness', delta: 1 },
-                        ]
-                    }
+                    const mainChanges: TagChange[] = [] // ค่าความสัมพันธ์ย้ายไป whifFavor
 
                     updateRoom(safeChat, (room) => {
                         let next: WhifSceneRoom = room
@@ -1499,7 +1451,6 @@ import { clamp100, defaultStatusMap, levelLabelTh } from './logic'
 import { applyWhifModelSetup } from './modelTune'
 import { useWhifStore, WHIF_GUEST_PRESETS, type WhifActorId } from './store'
 import { useDirectorStore } from './storyDirector'
-import { WhifBondList } from './whifBond'
 import {
     WHIF_DIALOGUE_STEPS,
     WHIF_STATUS_COLOR,
@@ -1754,71 +1705,8 @@ export default function WhifSceneHeader() {
             {expanded && (
                 <View style={{ ...card, marginTop: 6, padding: 10, gap: 8, maxHeight: 520 }}>
                     <ScrollView contentContainerStyle={{ gap: 8 }} nestedScrollEnabled>
-                        <WhifBondList
-                            chatId={roomId}
-                            actors={[
-                                { id: 'main', name: characterName, values: room?.values },
-                                ...guests,
-                            ]}
-                        />
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                            <Pressable onPress={() => setSelected('main')} style={chip(selected === 'main')}>
-                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>{characterName}</Text>
-                            </Pressable>
-                            {guests.map((g) => (
-                                <Pressable key={g.id} onPress={() => setSelected(g.id)} style={chip(selected === g.id)}>
-                                    <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '700' }}>{g.name}</Text>
-                                </Pressable>
-                            ))}
-                        </ScrollView>
-
-                        {WHIF_STATUS_KEYS.map((key: WhifStatusKey) => {
-                            const val = clamp100(values[key] ?? 0)
-                            return (
-                                <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                                    <Text style={{ color: '#e2e8f0', fontSize: 11, width: 104 }}>
-                                        {WHIF_STATUS_TH[key] + ' ' + val + ' (' + levelLabelTh(val) + ')'}
-                                    </Text>
-                                    <View
-                                        style={{
-                                            flex: 1,
-                                            height: 7,
-                                            borderRadius: 4,
-                                            backgroundColor: '#1e293b',
-                                            overflow: 'hidden',
-                                            flexDirection: 'row',
-                                        }}>
-                                        <View style={{ flex: Math.max(0.001, val), backgroundColor: WHIF_STATUS_COLOR[key] }} />
-                                        <View style={{ flex: Math.max(0.001, 100 - val) }} />
-                                    </View>
-                                    <Pressable
-                                        onPress={() => adjustStatus(chatId, who, key, -STEP, characterId)}
-                                        hitSlop={6}
-                                        style={stepBtn('#7f1d1d')}>
-                                        <Text style={{ color: '#fecaca', fontSize: 13, fontWeight: '700' }}>-</Text>
-                                    </Pressable>
-                                    <Pressable
-                                        onPress={() => adjustStatus(chatId, who, key, STEP, characterId)}
-                                        hitSlop={6}
-                                        style={stepBtn('#14532d')}>
-                                        <Text style={{ color: '#bbf7d0', fontSize: 13, fontWeight: '700' }}>+</Text>
-                                    </Pressable>
-                                </View>
-                            )
-                        })}
 
                         <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
-                            <Pressable
-                                onPress={() => undoStatus(chatId, who)}
-                                disabled={!canUndo}
-                                style={{ ...actionBtn('#1e293b', '#475569'), opacity: canUndo ? 1 : 0.4 }}>
-                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>ย้อนกลับ</Text>
-                            </Pressable>
-                            <Pressable
-                                onPress={() => resetStatus(chatId, who, characterId)}
-                                style={actionBtn('#1e293b', '#475569')}>
-                                <Text style={{ color: '#f8fafc', fontSize: 11, fontWeight: '600' }}>รีเซ็ตค่า</Text>
-                            </Pressable>
                             <Pressable
                                 onPress={() => setAutoTuneEnabled(!autoTuneEnabled)}
                                 style={actionBtn(autoTuneEnabled ? '#065f46' : '#334155', autoTuneEnabled ? '#34d399' : '#475569')}>

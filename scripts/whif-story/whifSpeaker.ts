@@ -1,5 +1,5 @@
 // สลับผู้พูดอัตโนมัติ: เมื่อผู้ใช้พูดถึงตัวละครที่ดึงมาจากคลัง คำตอบจะเป็นของตัวละครนั้น (ใช้การ์ดและชื่อของเขาเอง)
-import { behaviorLine, statusLine } from './logic'
+
 import type { WhifDialoguePct, WhifStatusMap, WhifTone } from './types'
 
 export type SpeakerGuest = {
@@ -151,6 +151,6 @@ export function buildGuestTurnBlocks(p: GuestTurnInput): { staticBlock: string; 
     tagParts.push('ห้ามอธิบายแท็ก')
     lines.push('[' + tagParts.join(' ') + ']')
 
-    const tail = '[ความรู้สึกของ ' + p.guestName + ' ต่อผู้ใช้ตอนนี้ (0-100): ' + statusLine(p.values) + ']\n' + behaviorLine(p.guestName, p.values)
+    const tail = '' // ท่าทีตามเลเวลมาจาก favorRule ใน whifSpeakerGlue
     return { staticBlock: lines.join('\n'), tail }
 }

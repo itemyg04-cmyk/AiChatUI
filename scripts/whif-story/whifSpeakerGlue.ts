@@ -1,7 +1,7 @@
 // จุดเชื่อมระหว่าง ChatterUI กับระบบสลับผู้พูด (ไฟล์นี้เรียก store ได้ แต่ store ไม่เรียกไฟล์นี้ เพื่อเลี่ยง import วนกัน)
 import { Characters } from '@lib/state/characters'
 
-import { cleanWhifReplyText, matchGuest, parseWhifTags, type TagChange } from './logic'
+import { cleanWhifReplyText } from './logic'
 import {
     appendWhifTail,
     clearWhifGuestHints,
@@ -10,8 +10,8 @@ import {
     useWhifStore,
     withWhifScene,
 } from './store'
-import { WHIF_STATUS_TH } from './types'
 import { placeRule, takePlace } from './whifBond'
+import { favorRule, finishTurn, pointsOf } from './whifFavor'
 import { dropRelay, getRelay, getWhifRelayStarter, mentionOrder, planRelay, popRelay } from './whifRelay'
 import {
     buildGuestTurnBlocks,
@@ -380,7 +380,10 @@ export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T
             if (all.length > 0) appendWhifTail(all.join('\n'))
         }
         if (room) {
-            const rule = placeRule(
+            const actor = guest ? guest.id : 'main'
+            const seed = (guest ? guest.values : room.values)?.affection
+            const who = guest ? guest.name : room.mainName
+            const rule = favorRule(safeId(chatId), actor, who, seed) + '\n' + placeRule(
                 safeId(chatId),
                 guest ? guest.id : 'main',
                 guest ? guest.name : room.mainName
@@ -394,24 +397,31 @@ export function withWhifSceneForSpeaker<T>(chatId: number | string, character: T
     return out
 }
 
-const tagText = (changes: TagChange[]) =>
-    changes.map((c) => WHIF_STATUS_TH[c.key] + (c.delta < 0 ? '-' : '+') + Math.abs(c.delta)).join('|')
-
-/** แปลงแท็กของเทิร์นผู้ร่วมฉากให้ไปปรับค่าของเขา ไม่ใช่ของตัวหลัก (ตัวหลักไม่ขยับในเทิร์นนี้) */
-function rewriteGuestTurnTags(guestName: string, raw: string): string {
-    const parsed = parseWhifTags(raw)
-    const mine = parsed.guests.find((g) => matchGuest([{ name: guestName }], g.name))
-    let changes: TagChange[] = []
-    if (mine) changes = mine.changes
-    else if (parsed.main.length > 0) changes = parsed.main
-    else if (!parsed.noChange && parsed.guests.length === 0)
-        changes = [
-            { key: 'affection', delta: 1 },
-            { key: 'fondness', delta: 1 },
-        ]
-    const out = [cleanWhifReplyText(raw), '<<@' + guestName + ':' + (tagText(changes) || 'ไม่เปลี่ยน') + '>>', '<<ไม่เปลี่ยน>>']
-    if (parsed.choices.length > 0) out.push('<<ตัวเลือก: ' + parsed.choices.join(' | ') + '>>')
-    return out.join(' ')
+/** ปรับคะแนนของผู้พูด แล้วคัดลอกเป็นค่า 0-100 ให้ระบบไอเดียเรื่องใช้ (แหล่งข้อมูลเดียวคือ whifFavor) */
+function finish(chatId: string | number, speaker: string, raw: string, text: string): string {
+    const id = safeId(chatId)
+    const room = roomOf(chatId)
+    if (!room) return text
+    const actors = [
+        { id: 'main', name: room.mainName, seed: room.values?.affection },
+        ...room.guests.map((g) => ({ id: g.id, name: g.name, seed: g.values?.affection })),
+    ]
+    const out = finishTurn(id, speaker, actors, raw, text)
+    const mirror = (actor: string) => {
+        const v = Math.round(pointsOf(id, actor) / 4.99)
+        return { affection: v, trust: v, fondness: v, obsession: 0, aversion: 0, fear: 0 }
+    }
+    useWhifStore.setState((s) => ({
+        rooms: {
+            ...s.rooms,
+            [id]: {
+                ...s.rooms[id],
+                values: mirror('main'),
+                guests: s.rooms[id].guests.map((g) => ({ ...g, values: mirror(g.id) })),
+            },
+        },
+    }))
+    return out
 }
 
 /** อ่านแท็กตอนเซฟคำตอบ (รู้จักเทิร์นของผู้ร่วมฉาก) */
@@ -419,7 +429,7 @@ export function processWhifSpeakerReply(chatId: string | number, rawText: string
     const turn = takePendingGuestTurn(safeId(chatId))
     if (!turn) {
         const text = takePlace(safeId(chatId), 'main', trimOtherSpeakers(chatId, 'main', String(rawText ?? '')))
-        return processWhifModelReply(chatId, text)
+        return finish(chatId, 'main', String(rawText ?? ''), processWhifModelReply(chatId, text))
     }
     try {
         const trimmed = takePlace(
@@ -427,7 +437,7 @@ export function processWhifSpeakerReply(chatId: string | number, rawText: string
             turn.guestId,
             trimOtherSpeakers(chatId, turn.guestId, String(rawText ?? ''))
         )
-        return processWhifModelReply(chatId, rewriteGuestTurnTags(turn.guestName, trimmed))
+        return finish(chatId, turn.guestId, String(rawText ?? ''), processWhifModelReply(chatId, trimmed))
     } catch {
         return cleanWhifReplyText(String(rawText ?? ''))
     }
